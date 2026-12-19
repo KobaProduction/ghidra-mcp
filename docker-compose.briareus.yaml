@@ -24,7 +24,6 @@ services:
     - ghidra-projects:/projects
     - koba-artifacts:/artifacts
     mem_limit: 16g
-    memswap_limit: 16g
     cpus: 6
     pids_limit: 768
     healthcheck:
