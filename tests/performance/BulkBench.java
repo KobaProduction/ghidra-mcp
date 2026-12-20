@@ -18,6 +18,11 @@ public class BulkBench {
         System.exit(0);
     }
     static void check(Program p) throws Exception {
+        if (BulkDecompiler.width("auto",36)!=20 || BulkDecompiler.width("10",36)!=10
+                || BulkDecompiler.width("10",3)!=3 || BulkDecompiler.width(null,1)!=1
+                || BulkDecompiler.width("0",8)!=8 || BulkDecompiler.width("bad",8)!=8)
+            throw new AssertionError("compute pool limits");
+        System.out.println("COMPUTE width="+BulkDecompiler.WIDTH);
         var svc = new FunctionService(new ProgramProvider() {
             public Program getCurrentProgram(){return p;}
             public Program getProgram(String n){return p;}
@@ -39,7 +44,7 @@ public class BulkBench {
         }
         svc.decompileFunctionByAddress(refs.get(0));
         Map<String,Object> baseline = new LinkedHashMap<>();
-        for(int width:new int[]{0,1,2,4,4,2,1,0}) {
+        for(int width:new int[]{0,1,2,4,8,10,20,20,10,8,4,2,1,0}) {
             long start = System.nanoTime();
             Map<String,Object> results = new LinkedHashMap<>();
             if(width==0) {
@@ -49,7 +54,7 @@ public class BulkBench {
             }
             if(baseline.isEmpty()) baseline.putAll(results);
             if(!baseline.equals(results) || !new ArrayList<>(results.keySet()).equals(refs)) throw new AssertionError("mismatch");
-            System.out.printf("MEASURE width=%d ms=%.1f identical=%d%n",width,(System.nanoTime()-start)/1e6,results.size());
+            System.out.printf("MEASURE width=%d ms=%.1f identical=%d%n",Math.min(width,BulkDecompiler.WIDTH),(System.nanoTime()-start)/1e6,results.size());
         }
         for (int i=0;i<100;i+=20) {
             var group=refs.subList(i,i+20);

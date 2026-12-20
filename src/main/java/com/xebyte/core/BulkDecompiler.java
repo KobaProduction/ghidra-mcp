@@ -9,11 +9,32 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/** Request-local, read-only workers. No decompiler survives a program switch. */
+/** Shared compute threads, request-local decompilers. No program is pinned between batches. */
 final class BulkDecompiler {
     private static final int LIMIT = 20;
-    private static final int MAX_WORKERS = 4;
-    private static final Semaphore SLOTS = new Semaphore(MAX_WORKERS, true);
+    static final int WIDTH = width(System.getenv("GHIDRA_MCP_DECOMPILE_THREADS"),
+            Runtime.getRuntime().availableProcessors());
+    private static final ExecutorService COMPUTE = computePool();
+
+    static int width(String setting, int cpus) {
+        int available = Math.max(1, Math.min(cpus, LIMIT));
+        if (setting == null || setting.isBlank() || "auto".equalsIgnoreCase(setting)) return available;
+        try {
+            int requested = Integer.parseInt(setting.trim());
+            if (requested > 0) return Math.min(requested, available);
+        } catch (NumberFormatException ignored) {
+            // Invalid overrides fall back to the automatic CPU and batch limit.
+        }
+        return available;
+    }
+
+    private static ExecutorService computePool() {
+        var pool = new ThreadPoolExecutor(WIDTH, WIDTH, 30, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(),
+                Thread.ofPlatform().daemon().name("ghidra-decompile-", 0).factory());
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
 
     static Map<String, Object> run(Program program, String refs, int timeout, int width,
                                     boolean structured) throws Exception {
@@ -25,23 +46,15 @@ final class BulkDecompiler {
         var entries = new ArrayList<>(functions.entrySet());
         var output = new Object[entries.size()];
         var cursor = new AtomicInteger();
-        int count = Math.min(Math.min(width, MAX_WORKERS), entries.size());
+        int count = Math.min(Math.min(width, WIDTH), entries.size());
         if (count == 0) return Map.of();
-        try (var pool = Executors.newFixedThreadPool(count)) {
-            var tasks = new ArrayList<Future<?>>();
-            for (int i = 0; i < count; i++) {
-                tasks.add(pool.submit(() -> {
-                    SLOTS.acquire();
-                    try {
-                        worker(program, entries, cursor, output, timeout, structured);
-                    } finally {
-                        SLOTS.release();
-                    }
-                    return null;
-                }));
-            }
-            for (var task : tasks) task.get();
+        var tasks = new CompletableFuture<?>[count];
+        for (int i = 0; i < count; i++) {
+            tasks[i] = CompletableFuture.runAsync(
+                    () -> worker(program, entries, cursor, output, timeout, structured), COMPUTE);
         }
+        // Even on interruption or worker failure, wait for every program reader to release it.
+        CompletableFuture.allOf(tasks).join();
         var ordered = new LinkedHashMap<String, Object>();
         for (int i = 0; i < entries.size(); i++) ordered.put(entries.get(i).getKey(), output[i]);
         return ordered;

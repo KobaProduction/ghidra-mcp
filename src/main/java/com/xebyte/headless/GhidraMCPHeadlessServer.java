@@ -75,6 +75,7 @@ public class GhidraMCPHeadlessServer implements GhidraLaunchable {
     private GhidraServerManager serverManager;
 
     public static void main(String[] args) {
+        configureAnalysisThreads(System.getenv("GHIDRA_MCP_ANALYSIS_THREADS"));
         GhidraMCPHeadlessServer server = new GhidraMCPHeadlessServer();
         try {
             server.launch(new GhidraApplicationLayout(), args);
@@ -85,6 +86,14 @@ public class GhidraMCPHeadlessServer implements GhidraLaunchable {
         }
     }
 
+    static void configureAnalysisThreads(String setting) {
+        if (setting == null || setting.isBlank() || System.getProperty("cpu.core.override") != null) return;
+        int cpus = Runtime.getRuntime().availableProcessors();
+        int threads = "auto".equalsIgnoreCase(setting.trim()) ? cpus : Integer.parseInt(setting.trim());
+        if (threads < 1) throw new IllegalArgumentException("GHIDRA_MCP_ANALYSIS_THREADS must be auto or positive");
+        System.setProperty("cpu.core.override", Integer.toString(Math.min(threads, cpus)));
+    }
+
     @Override
     public void launch(GhidraApplicationLayout layout, String[] args) throws Exception {
         // Parse command line arguments
@@ -92,6 +101,7 @@ public class GhidraMCPHeadlessServer implements GhidraLaunchable {
 
         // Initialize Ghidra in headless mode
         initializeGhidra(layout);
+        System.out.println("Ghidra analysis pool size: " + ghidra.util.SystemUtilities.getDefaultThreadPoolSize());
 
         // Create providers
         programProvider = new HeadlessProgramProvider();

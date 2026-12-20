@@ -347,7 +347,7 @@ public class FunctionService {
         }
 
         try {
-            return Response.ok(BulkDecompiler.run(program, functionsParam, timeoutSeconds, 2, structured));
+            return Response.ok(BulkDecompiler.run(program, functionsParam, timeoutSeconds, BulkDecompiler.WIDTH, structured));
         } catch (Exception e) {
             return Response.err(e.getMessage());
         }
