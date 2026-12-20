@@ -2,6 +2,10 @@
 
 Complete version history for the Ghidra MCP Server project.
 
+## Bulk decompilation (local candidate)
+
+- Reuse up to two independent decompilers per bulk request. Keep the existing string response by default. Pass `structured=true` to include each successful function's name, address and C text.
+
 ---
 
 ## Evidence-based recovery and candidate GUID relations (source candidate)

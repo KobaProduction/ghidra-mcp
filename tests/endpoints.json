@@ -934,7 +934,8 @@
         "address",
         "functions",
         "program",
-        "timeout"
+        "timeout",
+        "structured"
       ],
       "description": "Decompile function"
     },

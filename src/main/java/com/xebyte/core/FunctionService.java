@@ -159,7 +159,8 @@ public class FunctionService {
             @Param(value = "functions", defaultValue = "",
                    description = "Bulk mode: comma-separated function references (names or addresses). When set, address is ignored.") String functionsParam,
             @Param(value = "program", description = "Target program name (omit to use the active program — always specify when multiple programs are open)", defaultValue = "") String programName,
-            @Param(value = "timeout", defaultValue = "60", description = "Decompile timeout in seconds") int timeoutSeconds) {
+            @Param(value = "timeout", defaultValue = "60", description = "Decompile timeout in seconds") int timeoutSeconds,
+            @Param(value = "structured", defaultValue = "false", description = "Return name, address and decompiled text per successful bulk entry") boolean structured) {
         ServiceUtils.ProgramOrError pe = ServiceUtils.getProgramOrError(programProvider, programName);
         if (pe.hasError()) return pe.error();
         Program program = pe.program();
@@ -168,12 +169,9 @@ public class FunctionService {
                 return Response.err("timeout must be between 1 and "
                         + MAX_DECOMPILE_TIMEOUT_SECONDS + " seconds");
             }
-            return batchDecompileFunctions(functionsParam, programName, timeoutSeconds);
+            return batchDecompileFunctions(functionsParam, programName, timeoutSeconds, structured);
         }
         if (addressStr == null || addressStr.isEmpty()) return Response.err("Address or function name is required (or pass functions= for bulk)");
-        // Checked after the bulk dispatch, not before: batchDecompileFunctions
-        // takes no timeout, so validating it there would reject a bulk call
-        // over a parameter that path never reads.
         if (timeoutSeconds <= 0 || timeoutSeconds > MAX_DECOMPILE_TIMEOUT_SECONDS) {
             return Response.err("timeout must be between 1 and " + MAX_DECOMPILE_TIMEOUT_SECONDS + " seconds");
         }
@@ -216,6 +214,10 @@ public class FunctionService {
     }
 
     // Backward compatible overloads for internal callers
+    public Response decompileFunctionByAddress(String address, String functions, String program, int timeout) {
+        return decompileFunctionByAddress(address, functions, program, timeout, false);
+    }
+
     public Response decompileFunctionByAddress(String addressStr, String programName, int timeout) {
         return decompileFunctionByAddress(addressStr, "", programName, timeout);
     }
@@ -328,11 +330,14 @@ public class FunctionService {
     /**
      * Batch decompile multiple functions by name.
      */
-    // Bulk helper for decompile_function(functions=...). Merged into decompile_function in 7.0.0.
-    public Response batchDecompileFunctions(
+    public Response batchDecompileFunctions(String refs, String program, int timeout) {
+        return batchDecompileFunctions(refs, program, timeout, false);
+    }
+
+    private Response batchDecompileFunctions(
             String functionsParam,
             String programName,
-            int timeoutSeconds) {
+            int timeoutSeconds, boolean structured) {
         ServiceUtils.ProgramOrError pe = ServiceUtils.getProgramOrError(programProvider, programName);
         if (pe.hasError()) return pe.error();
         Program program = pe.program();
@@ -342,44 +347,7 @@ public class FunctionService {
         }
 
         try {
-            String[] functionRefs = functionsParam.split(",");
-            Map<String, Object> resultMap = new LinkedHashMap<>();
-            final int MAX_FUNCTIONS = 20; // Limit to prevent overload
-
-            for (int i = 0; i < functionRefs.length && i < MAX_FUNCTIONS; i++) {
-                String funcRef = functionRefs[i].trim();
-                if (funcRef.isEmpty()) continue;
-
-                Function function = ServiceUtils.resolveFunction(program, funcRef);
-
-                if (function == null) {
-                    resultMap.put(funcRef, "Error: Function not found");
-                    continue;
-                }
-
-                // Decompile the function
-                DecompInterface decompiler = null;
-                try {
-                    decompiler = ServiceUtils.createConfiguredDecompiler(program);
-                    DecompileResults decompResults = decompiler.decompileFunction(
-                            function, timeoutSeconds, new ConsoleTaskMonitor());
-
-                    if (decompResults != null && decompResults.decompileCompleted()) {
-                        String decompCode = decompResults.getDecompiledFunction().getC();
-                        resultMap.put(funcRef, decompCode);
-                    } else {
-                        resultMap.put(funcRef, "Error: Decompilation failed");
-                    }
-                } catch (Exception e) {
-                    resultMap.put(funcRef, "Error: " + e.getMessage());
-                } finally {
-                    if (decompiler != null) {
-                        try { decompiler.dispose(); } catch (Exception ignored) {}
-                    }
-                }
-            }
-
-            return Response.ok(resultMap);
+            return Response.ok(BulkDecompiler.run(program, functionsParam, timeoutSeconds, 2, structured));
         } catch (Exception e) {
             return Response.err(e.getMessage());
         }
