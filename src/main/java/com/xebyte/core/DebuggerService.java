@@ -433,9 +433,7 @@ public class DebuggerService {
             @Param(value = "program", source = ParamSource.BODY, defaultValue = "",
                     description = "Program path/name to use for static mapping") String programName,
             @Param(value = "offer", source = ParamSource.BODY, defaultValue = "",
-                    description = "Optional launcher title or config name, e.g. dbgeng") String preferredOffer,
-            @Param(value = "python_executable", source = ParamSource.BODY, defaultValue = "",
-                    description = "Optional Python executable for Python-backed debugger launchers") String pythonExecutable) {
+                    description = "Optional launcher title or config name, e.g. dbgeng") String preferredOffer) {
         PluginTool tool;
         try {
             // Cold-start of the Debugger tool template takes longer than 20s
@@ -500,10 +498,6 @@ public class DebuggerService {
                                 setLaunchArgument(configured, launchOffer.getParameters(), "env:OPT_CWD", cwd);
                                 setLaunchArgument(configured, launchOffer.getParameters(), "env:OPT_TARGET_DIR", cwd);
                             }
-                            if (pythonExecutable != null && !pythonExecutable.isBlank()) {
-                                setLaunchArgument(configured, launchOffer.getParameters(),
-                                        "env:OPT_PYTHON_EXE", pythonExecutable);
-                            }
                             return configured;
                         }
                     }));
@@ -515,7 +509,7 @@ public class DebuggerService {
                 monitor.cancel();
                 return Response.err("Debugger launch timed out after " + waitSeconds +
                         "s waiting for a Trace RMI connection. Check the launcher terminal, " +
-                        "Python debugger dependencies, and dbgeng/WinDbg installation.");
+                        "debugger dependencies, and dbgeng/WinDbg installation.");
             }
 
             if (result.exception() != null) {

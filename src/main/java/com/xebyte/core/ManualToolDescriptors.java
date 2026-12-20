@@ -11,7 +11,7 @@ import java.util.Map;
  * {@link com.xebyte.headless.GhidraMCPHeadlessServer}, rather than discovered via
  * {@code @McpTool} reflection (utility/server/project/tool routes that predate the
  * annotation-scanner convention). Without this registry these routes are fully live
- * and callable but invisible in {@code /mcp/schema} -- the Python bridge's dynamic
+ * and callable but invisible in {@code /mcp/schema} -- the MCP client's dynamic
  * tool discovery reads only that schema, so an AI agent connected through the bridge
  * could never see or call them (found via a live-schema-vs-catalog diff, v6.0.0).
  *

@@ -7,8 +7,8 @@ import junit.framework.TestCase;
 
 /**
  * Validation + graceful-degradation coverage for the /clear_flow_and_repair endpoint.
- * Range validation (end > start, same space) requires a program, so it is covered by the
- * integration tests in tests/integration/test_clear_flow_and_repair.py.
+ * Range validation (end > start, same space) requires a program, so it requires a
+ * live engine for integration coverage.
  */
 public class FunctionServiceClearFlowAndRepairTest extends TestCase {
 

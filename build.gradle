@@ -192,7 +192,7 @@ def requireGhidraInstallDir = {
     }
 }
 
-// Required Ghidra jars (mirrors REQUIRED_GHIDRA_JARS in tools/setup/ghidra.py).
+// Required Ghidra jars.
 def requiredGhidraJarPaths = [
     'Features/Base/lib/Base.jar',
     'Features/Decompiler/lib/Decompiler.jar',
@@ -241,8 +241,7 @@ def resolveGhidraUserDir = {
 def pluginClass = 'com.xebyte.GhidraMCPPlugin'
 
 // ----------------------------------------------------------------------
-// stopGhidra: graceful exit + poll + force-kill. Mirrors
-// tools/setup/ghidra.py:close_running_ghidra_for_deploy. Required before
+// stopGhidra: graceful exit + poll + force-kill. Required before
 // deploy because (a) on Windows the running JVM file-locks GhidraMCP-*.jar
 // so installUserExtension's overwrite fails, and (b) on any OS Ghidra
 // rewrites FrontEndTool.xml on exit, silently discarding patchGhidraUserConfig.
@@ -279,7 +278,7 @@ def findRunningGhidraPids = {
             def lc  = cmd.toLowerCase()
             // Match the install path AND the Ghidra launcher signature
             // (ghidra.Ghidra main class or ghidraRun script) — same
-            // discriminator as tools/setup/ghidra.py so we don't pick
+            // discriminator to avoid picking
             // up an editor or shell that merely has the path in argv.
             if (hay.contains(needle)
                     && (lc.contains('ghidra.ghidra') || lc.contains('ghidrarun'))) {
@@ -290,7 +289,7 @@ def findRunningGhidraPids = {
     return pids
 }
 
-// Returns [patchedContent, wasModified]. Mirrors patch_frontend_tool_config() in ghidra.py.
+// Returns [patchedContent, wasModified].
 def patchFrontEndXml = { String content ->
     def updated = content
     for (pkg in ['Developer', 'GhidraMCP']) {
@@ -317,7 +316,7 @@ def patchFrontEndXml = { String content ->
     return [updated, updated != content]
 }
 
-// Returns [patchedContent, wasModified]. Mirrors patch_codebrowser_tcd() in ghidra.py.
+// Returns [patchedContent, wasModified].
 def patchCodeBrowserTcd = { String content ->
     def escaped = java.util.regex.Pattern.quote(pluginClass)
     def updated = content.replaceAll(
@@ -462,8 +461,7 @@ tasks.register('patchGhidraUserConfig') {
         // #217: restrict to the SINGLE versioned user dir — never recurse the
         // parent. Recursing %APPDATA%\ghidra would stamp the plugin INCLUDE
         // (and strip the Developer package block) into every sibling
-        // ghidra_<ver>_* dir, corrupting unrelated installs. Mirrors
-        // tools/setup/ghidra.py:patch_ghidra_user_configs(target_user_dir=…).
+        // ghidra_<ver>_* dir, corrupting unrelated installs.
         def userDir = resolveGhidraUserDir()
         if (!userDir?.isDirectory()) {
             println "Ghidra user dir not found (${userDir}) — skipping config patch"
@@ -566,23 +564,48 @@ tasks.register('startGhidra') {
 }
 
 // ===========================================================================
-// cleanAll — extends `clean` with Python and legacy output artifacts
-// ===========================================================================
-
-tasks.register('cleanAll') {
-    group       = 'build'
-    description = 'Removes Gradle build outputs, dist/, pytest cache, and Python __pycache__ directories.'
+// cleanAll also clears the distribution directory.
+tasks.register('cleanAll', Delete) {
+    group = 'build'
     dependsOn 'clean'
-    doLast {
-        ['dist', '.pytest_cache'].each { name ->
-            def dir = file(name)
-            if (dir.exists()) { dir.deleteDir(); println "Removed: ${dir}" }
-        }
-        def pycacheDirs = []
-        projectDir.eachFileRecurse(groovy.io.FileType.DIRECTORIES) {
-            if (it.name == '__pycache__') pycacheDirs << it
-        }
-        pycacheDirs.each { it.deleteDir(); println "Removed: ${it}" }
-        println 'cleanAll complete.'
+    delete layout.projectDirectory.dir('dist')
+}
+
+// Ghidra must set the JVM serialization filter before any test runner does.
+tasks.register('engineTest', JavaExec) {
+    group = 'verification'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'org.junit.runner.JUnitCore'
+    systemProperty 'ghidra.liveTest', 'true'
+    if (ghidraDir) classpath += fileTree(new File(ghidraDir, 'Extensions/ghidra-firmware-utils/lib')) { include '*.jar' }
+    jvmArgs '-Dnet.bytebuddy.experimental=true', '-Djava.awt.headless=true'
+    maxHeapSize = '4g'
+    doFirst {
+        def home = layout.buildDirectory.dir('engine-test-home').get().asFile
+        home.mkdirs()
+        systemProperty 'user.home', home.absolutePath
+        def tests = fileTree('src/test/java').matching { include '**/*Test.java' }.files.collect {
+            file('src/test/java').toPath().relativize(it.toPath()).toString()
+                .replace(File.separator, '.').replaceAll(/\.java$/, '')
+        }.sort()
+        if (!tests) throw new GradleException('No Java tests found')
+        args tests
     }
+}
+
+tasks.register('mcpJar', Jar) {
+    group = 'build'
+    dependsOn classes
+    archiveBaseName = 'ghidra-mcp-stdio'
+    archiveVersion = ''
+    manifest {
+        attributes 'Main-Class': 'com.xebyte.mcp.GhidraMcp', 'Implementation-Version': project.version
+    }
+    from(sourceSets.main.output) { include 'com/xebyte/mcp/**' }
+    from('LICENSE', 'NOTICE')
+    from({
+        def gson = fileTree(new File(ghidraDir, 'Framework/Generic/lib')).matching { include 'gson-*.jar' }.singleFile
+        zipTree(gson)
+    }) { include 'com/google/gson/**', 'META-INF/LICENSE*', 'META-INF/NOTICE*' }
 }

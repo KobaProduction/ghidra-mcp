@@ -361,7 +361,7 @@ public class ServerManager {
      * the literal "/tmp" is drive-relative: it resolves against the JVM's
      * working drive (e.g. F:\tmp when Ghidra runs from F:), which a bridge
      * running from another drive never scans. java.io.tmpdir honors %TEMP%,
-     * giving both sides the same absolute location; the Python side lists
+     * giving both sides the same absolute location; the local client can include
      * %TEMP%\ghidra-mcp-&lt;user&gt; among its discovery candidates.
      */
     public static Path resolveSocketDir(String xdgRuntimeDir, String tmpdirEnv,

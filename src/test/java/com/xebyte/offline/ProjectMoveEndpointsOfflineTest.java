@@ -22,7 +22,7 @@ import java.util.TreeSet;
  * {@code GhidraMCPHeadlessServer}, absent from the GUI/FrontEnd server
  * entirely, and listed in {@code tests/endpoints.json} via
  * {@code ManualToolDescriptors}. The catalog therefore advertised two tools
- * that a FrontEnd-mode {@code /mcp/schema} never served, so the Python bridge
+ * that a FrontEnd-mode {@code /mcp/schema} never served, so the MCP client
  * never discovered them and every call 404'd with "No context found for
  * request". {@code EndpointsJsonParityTest} could not catch it — parity only
  * asserts that every {@code @McpTool} appears in the catalog, never that every

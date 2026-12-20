@@ -5,7 +5,7 @@
 // including zero-match functions and every candidate above the floor -- to a JSONL
 // file. This script deliberately makes NO decisions: it is the measurement half of
 // the BSim identification lane. All thresholds, the tie/abstain rule and every write
-// live in `fun-doc/bsim_identify.py`, which consumes this dump.
+// belong to downstream consumers of the dump.
 //
 // Dump low and decide later, on purpose. The floors are calibration outputs
 // (Phase 0, 2026-08-03) and WILL be re-tuned per reference corpus; re-running an
@@ -30,7 +30,7 @@
 //
 // @author Ben Ethington
 // @category Diablo 2.Analysis
-// @description Dump low-threshold BSim matches for every function; decisions happen in Python
+// @description Dump low-threshold BSim matches for every function; decisions are left to the caller
 // @menupath Diablo 2.Analysis.BSim Identify Dump
 
 import java.io.PrintWriter;

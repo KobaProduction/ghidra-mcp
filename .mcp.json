@@ -1,20 +1,15 @@
 {
   "mcpServers": {
     "ghidra-mcp": {
-      "command": "uv",
+      "command": "java",
       "args": [
-        "run",
-        "--no-sync",
-        "--directory",
-        "c:/Users/benam/source/mcp/ghidra-mcp",
-        "bridge-mcp-ghidra",
+        "-jar",
+        "build/libs/ghidra-mcp-stdio.jar",
         "--transport",
         "stdio"
       ],
       "env": {
-        "GHIDRA_MCP_URL": "http://127.0.0.1:8089",
-        "GHIDRA_DEBUGGER_URL": "http://127.0.0.1:8099",
-        "PYTHONIOENCODING": "utf-8"
+        "GHIDRA_MCP_URL": "http://127.0.0.1:8089"
       }
     }
   }

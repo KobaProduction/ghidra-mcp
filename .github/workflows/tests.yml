@@ -75,15 +75,13 @@ jobs:
            ghidra_scripts/SunplusSignedImmediateShiftAcceptance.java \
            ghidra_scripts/SunplusOrImmediateShiftAcceptance.java \
            ghidra_scripts/SunplusSeNegativeArithmeticAcceptance.java \
-           ghidra_scripts/SunplusSrvdspAnalyze.java \
-           ghidra_scripts/SunplusSrvdspAcceptance.java \
            /tmp/sunplus-dsp-test-scripts/
-        test "$(find /tmp/sunplus-dsp-test-scripts -maxdepth 1 -name '*.java' | wc -l)" -eq 12
+        test "$(find /tmp/sunplus-dsp-test-scripts -maxdepth 1 -name '*.java' | wc -l)" -eq 10
 
     - name: Instantiate Sunplus SPHE audio-DSP language
       run: |
         GHIDRA_DIR=$(find /tmp/ghidra -maxdepth 1 -type d -name 'ghidra_*' | head -1)
-        python -c "from pathlib import Path; Path('/tmp/sunplus-sphe-smoke.bin').write_bytes(bytes.fromhex('19820f0a000f80023a80021a0a001f18025022e21f0f02f60d00af18036f0400400400600a00000a000526ea0f226a041814451c0e200500000280000f27f80f30f82ae0aa2a60412ee2ca5000a05800c00c30000cc00009001004001f1012420e1a0f73081d62620e21180f'))"
+        printf '%s' '19820f0a000f80023a80021a0a001f18025022e21f0f02f60d00af18036f0400400400600a00000a000526ea0f226a041814451c0e200500000280000f27f80f30f82ae0aa2a60412ee2ca5000a05800c00c30000cc00009001004001f1012420e1a0f73081d62620e21180f' | xxd -r -p > /tmp/sunplus-sphe-smoke.bin
         mkdir -p /tmp/sunplus-sphe-smoke-projects
         "$GHIDRA_DIR/support/analyzeHeadless" \
           /tmp/sunplus-sphe-smoke-projects sunplus-sphe-smoke \
@@ -259,25 +257,6 @@ jobs:
           exit 1
         fi
 
-    - name: Analyze and decompile canonical srvdsp corpus
-      run: |
-        GHIDRA_DIR=$(find /tmp/ghidra -maxdepth 1 -type d -name 'ghidra_*' | head -1)
-        mkdir -p /tmp/sunplus-srvdsp-projects
-        "$GHIDRA_DIR/support/analyzeHeadless" \
-          /tmp/sunplus-srvdsp-projects sunplus-srvdsp \
-          -import tests/fixtures/sunplus_sphe_audio_dsp/srvdsp.bin \
-          -loader BinaryLoader \
-          -processor "SunplusSPHEAudioDSP:BE:16:default" \
-          -cspec default \
-          -scriptPath /tmp/sunplus-dsp-test-scripts \
-          -postScript SunplusSrvdspAnalyze.java \
-          -postScript SunplusSrvdspAcceptance.java \
-          -deleteProject > /tmp/sunplus-dsp-srvdsp.log 2>&1
-        grep -F 'SUNPLUS_SRVDSP_ACCEPTANCE=PASS' /tmp/sunplus-dsp-srvdsp.log || {
-          tail -n 80 /tmp/sunplus-dsp-srvdsp.log
-          exit 1
-        }
-
     - name: Install Ghidra JARs to Maven local repository
       run: |
         GHIDRA_DIR=$(find /tmp/ghidra -maxdepth 1 -type d -name 'ghidra_*' | head -1)
@@ -345,7 +324,7 @@ jobs:
         # ran in CI at all. The one ProgramBuilder suite self-skips via assumeTrue
         # when GHIDRA_INSTALL_DIR is unset, which is the case here.
         # Match the 12.1.3 jars installed above, not the 12.1.2 POM default.
-        mvn -q test -Pcoverage-gate -Dghidra.version=12.1.3 -Dtest='com.xebyte.offline.*Test,com.xebyte.core.*Test'
+        mvn -q test -Pcoverage-gate -Dghidra.version=12.1.3 -Dtest='com.xebyte.offline.*Test,com.xebyte.core.*Test,com.xebyte.mcp.*Test'
 
     - name: Verify build artifacts
       run: |
@@ -381,101 +360,6 @@ jobs:
         path: target/GhidraMCP-*.zip
         if-no-files-found: warn
 
-  python-tests:
-    name: Python Tests (pytest)
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python-version: [ '3.10', '3.11', '3.12', '3.13' ]
-
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v4
-
-    - name: Install uv
-      uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
-      with:
-        enable-cache: true
-
-    - name: Set up Python ${{ matrix.python-version }}
-      run: uv python install ${{ matrix.python-version }}
-
-    - name: Run Python unit tests
-      run: |
-        # Run only unit tests (integration tests require a running MCP server).
-        # uv installs the bridge package (editable) + test group from the lock.
-        # Coverage sources (bridge_mcp_ghidra, tools) come from the addopts in
-        # pyproject.toml. The fail-under floor is a RATCHET: it sits a few
-        # points below the measured baseline (63.6% on 2026-08-11, measured
-        # after the debugger package moved to d2-game-exe and left the
-        # denominator) to absorb platform/version skew — raise it as coverage
-        # improves, never lower it.
-        uv run --python ${{ matrix.python-version }} --group test \
-          pytest tests/unit/ -v --tb=short --cov-fail-under=58
-
-    - name: Upload coverage
-      if: ${{ always() && hashFiles('coverage.xml', 'tests/coverage.xml') != '' }}
-      uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f  # v5
-      with:
-        files: ./coverage.xml,./tests/coverage.xml
-        flags: unittests
-        fail_ci_if_error: false
-
-  python-tests-windows:
-    # The bridge has real platform forks (no AF_UNIX in Windows CPython, the
-    # drive-letter socket sweep, debugger proxy gating). The ubuntu matrix job
-    # only ever executes the POSIX half — this leg executes the Windows half
-    # so both sides of every `os.name == "nt"` branch run on each PR.
-    name: Python Tests (pytest, Windows)
-    runs-on: windows-latest
-
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v4
-
-    - name: Install uv
-      uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
-      with:
-        enable-cache: true
-
-    - name: Set up JDK 21
-      # A unit test shells out to `gradlew deploy --dry-run`, which needs a Java
-      # 21 toolchain; windows-latest doesn't provide one Gradle can auto-detect
-      # (the ubuntu runner ships JAVA_HOME_21 by default, Windows does not).
-      uses: actions/setup-java@dd06d9cba3e5552c54d9f8ea23572deb30010f7c  # v6.0.0
-      with:
-        java-version: '21'
-        distribution: 'temurin'
-
-    - name: Set up Python
-      run: uv python install 3.12
-
-    - name: Run Python unit tests
-      # No coverage floor here — Windows skips a handful of POSIX-only tests,
-      # so the ubuntu job owns the ratchet; this leg gates on pass/fail only.
-      run: |
-        uv run --python 3.12 --group test pytest tests/unit/ -v --no-cov --tb=short
-
-  code-quality:
-    # ADVISORY / non-blocking: every step below ends in `|| true` (or an echo
-    # fallback), so this job surfaces lint/format drift without ever failing CI.
-    # It is intentionally NOT a gate — `build-status` does not depend on it. To make
-    # it gating, drop the `|| true` once the tree is verified flake8/black-clean.
-    name: Code Quality (advisory, non-blocking)
-    runs-on: ubuntu-latest
-
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v4
-
-    - name: Install uv
-      uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
-      with:
-        enable-cache: true
-
-    - name: Run flake8
-      run: uvx flake8 python/bridge_mcp_ghidra/ --max-line-length=120 --ignore=E501,W503 || true
-
-    - name: Check formatting with black
-      run: uvx black --check python/bridge_mcp_ghidra/ 2>/dev/null || echo "black check skipped"
-
   markdown-lint:
     # ADVISORY / non-blocking: continue-on-error means findings never fail CI, and
     # build-status does not depend on this job. Informational doc-lint only.
@@ -492,34 +376,16 @@ jobs:
         config: '.markdownlintrc'
       continue-on-error: true
 
-  pester-tests:
-    name: Pester (ghidra-mcp-setup.ps1)
-    runs-on: windows-latest
-
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v4
-
-    - name: Run Pester suite
-      shell: powershell
-      run: .\tests\pester\Run-Tests.ps1 -CI
-
-    - name: Upload Pester results
-      if: always()
-      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
-      with:
-        name: pester-results
-        path: tests/pester/pester-results.xml
-
   build-status:
     name: Build Status
     runs-on: ubuntu-latest
-    needs: [ java-build, python-tests, python-tests-windows, pester-tests ]
+    needs: [ java-build ]
     if: always()
 
     steps:
     - name: Report Status
       run: |
-        if [ "${{ needs.java-build.result }}" = "success" ] && [ "${{ needs.python-tests.result }}" = "success" ] && [ "${{ needs.python-tests-windows.result }}" = "success" ] && [ "${{ needs.pester-tests.result }}" = "success" ]; then
+        if [ "${{ needs.java-build.result }}" = "success" ]; then
           echo "✅ All tests passed"
           exit 0
         else

@@ -130,12 +130,6 @@ public class ProgramScriptService {
         if (rootBoot.recognized() && rootBoot.changed()) {
             Msg.info(this, "Sunplus DSP source reset root: " + rootBoot.entry());
         }
-        SunplusSrvdspPostProcessor.Result preparation =
-            SunplusSrvdspPostProcessor.prepare(program, ghidra.util.task.TaskMonitor.DUMMY);
-        if (preparation.applicable()) {
-            Msg.info(this, "Prepared Sunplus srvdsp: handlers=" + preparation.handlerCount()
-                + ", functions=" + preparation.functionCount());
-        }
         // AutoAnalysisManager starts within a GhidraMCP transaction. Its
         // nested analyzer transactions cannot guarantee rollback. Complete
         // and persist ordinary analysis first; recover native DO/CE in an
@@ -2400,7 +2394,7 @@ public class ProgramScriptService {
                 + " -- " + path + " was built against an older SLEIGH language revision than this"
                 + " Ghidra ships, so it can only be opened read-only until it is upgraded."
                 + " An upgrade requires an exclusive checkout and cannot be done from here."
-                + " Run: python scripts/upgrade_project_language.py --apply --folder "
+                + " Open the program in Ghidra CodeBrowser and approve the upgrade. Project folder "
                 + parentFolderOf(path);
         }
         return message;
@@ -2929,11 +2923,6 @@ public class ProgramScriptService {
                     ghidra.app.script.GhidraScriptProvider provider = ghidra.app.script.GhidraScriptUtil.getProvider(scriptFile);
                     if (provider == null) {
                         resultMsg.append("ERROR: No script provider found for: ").append(scriptFile.getName()).append("\n");
-                        if (scriptFile.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".py")) {
-                            resultMsg.append("Ghidra 12.1 ships Jython as an optional extension. ")
-                                    .append("Install the Jython extension from File > Install Extensions, ")
-                                    .append("restart Ghidra, then refresh Script Manager before running .py scripts.\n");
-                        }
                         return;
                     }
 
@@ -3693,7 +3682,7 @@ public class ProgramScriptService {
                 System.getenv().getOrDefault("GHIDRA_MCP_SCRIPT_CACHE", "/tmp/ghidra-script-cache")
             };
 
-            String[] extensions = hasExtension ? new String[]{""} : new String[]{".java", ".py", ""};
+            String[] extensions = hasExtension ? new String[]{""} : new String[]{".java", ""};
 
             for (String dirPath : searchDirs) {
                 if (dirPath == null) continue;

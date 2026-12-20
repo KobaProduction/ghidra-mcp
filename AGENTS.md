@@ -4,19 +4,16 @@ You are a coding agent working on **ghidra-mcp**, a Model Context Protocol serve
 
 ## Project Context
 
-- **Repo**: https://github.com/bethington/ghidra-mcp
+- **Repo**: https://github.com/KobaProduction/ghidra-mcp
 - **Version**: 7.0.0
-- **Language**: Java (Ghidra extension) + Python (MCP bridge)
-- **Key feature**: 267 for binary analysis, knowledge database, BSim integration, headless server support, AI documentation workflows
+- **Language** Java 21
 
 ## Directory Structure
 
-- `src/` — Java source for Ghidra extension and headless server
-- `python/bridge_mcp_ghidra/` — Python MCP bridge package (`bridge-mcp-ghidra` console script / `python -m bridge_mcp_ghidra`)
-- `pyproject.toml` + `uv.lock` — uv project (ships the `ghidra-mcp-bridge` wheel; deps via PEP 735 groups)
-- `docs/` — Documentation and workflow prompts
-- `tests/` — Python unit tests and endpoint catalog
-- `CHANGELOG.md` — Version history
+- `src/main/java/com/xebyte/mcp` contains standalone stdio and Streamable HTTP transports.
+- `src/main/java/com/xebyte/headless` and `core` provide native Ghidra APIs.
+- `src/test/java` contains unit tests and isolated engine integration tests.
+- `tests/endpoints.json` describes the combined route inventory.
 
 ## Current Priorities
 
@@ -40,24 +37,13 @@ missing MCP operations as upstream limitations.
 The integration requirements and owner decision are recorded in Briareus
 issues #576/#572/#574 and its analysis owner guide.
 
-## Guidelines
+## Build and verification
 
-- Run tests before committing: `pytest tests/unit/ -v --no-cov`
-- Build: `mvn clean package assembly:single -DskipTests`
-- Quick compile check: `mvn clean compile -q`
-- Follow existing code style
-- Update CHANGELOG.md for user-facing changes
-- For the ArthurKoba/ghidra-mcp fork, use a linked worktree, local review and required tests, then integrate and push directly to main without force when authorized. Do not open PRs for routine local integration; honor actual provider protection and required review rules. Upstream community contributions remain separate.
-- Use `python -m tools.setup bump-version --new X.Y.Z` to bump version across all maintained files atomically
-
-## Commands
-
-- Build: `mvn clean package assembly:single -DskipTests`
-- Quick compile: `mvn clean compile -q`
-- Test (Python): `pytest tests/unit/ -v --no-cov`
-- Preflight: `python -m tools.setup preflight --ghidra-path F:\ghidra_12.1.2_PUBLIC`
-- Deploy: `python -m tools.setup ensure-prereqs --ghidra-path F:\ghidra_12.1.2_PUBLIC` then `python -m tools.setup build` then `python -m tools.setup deploy --ghidra-path F:\ghidra_12.1.2_PUBLIC`
-- Version bump: `python -m tools.setup bump-version --new X.Y.Z`
+Set `GHIDRA_INSTALL_DIR` to an unpacked Ghidra installation. Use JDK 21 and the Gradle wrapper.
+Run focused checks during development and `./gradlew engineTest mcpJar buildExtension` before committing.
+Use `gradlew.bat` on Windows. The live test starts its own loopback JVM with temporary project roots.
+Keep the changelog current. Use a linked worktree and respect publication instructions.
+Keep project-specific profiles and firmware out of engine startup and CI. The Briareus Rust Hand owns project routing.
 
 ## Project-session lifecycle
 
@@ -70,4 +56,3 @@ Headless project routing separates persistent project state from session-local o
 - Only treat a program as missing or damaged after confirming that its project file is absent or fails to open with a concrete backend diagnostic.
 - Worker count is capacity, not project ownership. A worker may serve a project session and later be reused after release. Do not assume one permanent worker per repository/project unless an explicit affinity feature is added.
 - Prefer explicit recovery guidance over hidden auto-open behavior. Automatic program reopen may be added as a convenience, but it must preserve unambiguous project-path selection and must not hide real open/import failures.
-

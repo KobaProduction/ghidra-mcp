@@ -3,15 +3,7 @@
 // Upgrades every Program in the current project to the running Ghidra's database
 // and SLEIGH language version, checking versioned files in afterwards.
 //
-// PREFER THE HEADLESS TOOL for anything corpus-sized:
-//
-//     python scripts/upgrade_project_language.py            # dry run
-//     python scripts/upgrade_project_language.py --apply
-//
-// It reports per-file outcomes, is resumable folder by folder, and does not tie
-// up the GUI. This script exists for the case the headless tool cannot cover: a
-// file already checked out by THIS project instance, which a separate headless
-// project can never take an exclusive checkout on.
+// Use only on an explicit project copy with exclusive access.
 //
 // WHY AN UPGRADE IS NEEDED AT ALL
 // Ghidra records the language version a Program was built against. When the

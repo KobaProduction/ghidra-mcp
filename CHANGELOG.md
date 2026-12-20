@@ -2,6 +2,13 @@
 
 Complete version history for the Ghidra MCP Server project.
 
+## Java-only engine distribution
+
+- Replace the standalone interpreter-based transport with a Java 21 JAR for stdio and stateless Streamable HTTP. Discover the connected engine's routes directly, with explicit selector support. Standalone calls use native paths and a single engine. Briareus retains its Rust worker manager and Analyzer-G projection.
+- Retire the separate project router, external proxy-only tools, group loading, legacy setup scripts and interpreter-based test harness. Use Gradle for the transport, extension and clean-JVM test suite. Use the Java source launcher for BSim reference indexing.
+- Remove automatic firmware-specific DSP preparation and the image from the runtime. Keep the architecture and ELF support. The isolated profile and SDK belong to the Audio Rush project.
+- Refuse existing project markers and repositories before creating a headless project. Remove the external debugger interpreter override. Use the installed Ghidra launcher's settings.
+
 ## Firmware analysis evidence
 
 - Require a Ghidra stack read of an incoming IA32 argument before refining an inferred PEI wrapper. Preserve ambiguous returns when control flow can bypass the zeroing instruction.

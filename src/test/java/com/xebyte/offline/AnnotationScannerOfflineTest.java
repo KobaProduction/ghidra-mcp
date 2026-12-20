@@ -138,9 +138,9 @@ public class AnnotationScannerOfflineTest extends TestCase {
     }
 
     /**
-     * Every tool descriptor in the schema must have the fields the Python bridge
+     * Every tool descriptor in the schema must have the fields the MCP client
      * depends on: path, method, params. Missing any of these breaks dynamic tool
-     * registration in {@code bridge_mcp_ghidra.py}.
+     * registration in {@code EngineTools}.
      */
     public void testSchemaToolDescriptorsHaveRequiredFields() {
         String schema = scanner.generateSchema();
@@ -163,7 +163,7 @@ public class AnnotationScannerOfflineTest extends TestCase {
 
     /**
      * Every declared param in the schema must itself have a name, type, source,
-     * and required flag. The Python bridge uses these to decide query-vs-body
+     * and required flag. The MCP client uses these to decide query-vs-body
      * encoding and to report the tool's signature to the AI client.
      */
     public void testSchemaParamDescriptorsHaveRequiredFields() {

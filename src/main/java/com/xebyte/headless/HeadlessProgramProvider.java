@@ -1598,12 +1598,21 @@ public class HeadlessProgramProvider implements ProgramProvider {
      * @param name The name of the new project
      * @return true if the project was created successfully
      */
-    public boolean createProject(String parentDir, String name) {
+    public synchronized boolean createProject(String parentDir, String name) {
         try {
             File dir = new File(parentDir);
             if (!dir.exists()) {
                 Msg.error(this, "Parent directory not found: " + parentDir);
                 return false;
+            }
+            // GhidraProject.createProject can replace existing storage. Reject
+            // both complete projects and orphaned markers before closing anything.
+            for (String suffix : new String[]{".gpr", ".rep"}) {
+                var path = dir.toPath().resolve(name + suffix);
+                if (!java.nio.file.Files.notExists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    Msg.error(this, "Refusing to overwrite project storage: " + path);
+                    return false;
+                }
             }
             if (project != null) {
                 closeProject();

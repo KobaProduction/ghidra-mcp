@@ -462,7 +462,7 @@ public class GhidraMCPHeadlessServer implements GhidraLaunchable {
         // These routes are registered below via their own safeContext(...) calls
         // (utility/server/project endpoints that predate the @McpTool convention),
         // so they are already live and callable. Without this they stayed
-        // invisible in /mcp/schema -- and therefore invisible to the Python
+        // invisible in /mcp/schema -- and therefore invisible to the Java
         // bridge's dynamic tool discovery. Mirrors the GUI-side wiring in
         // GhidraMCPPlugin; see ManualToolDescriptors for the shared metadata
         // source. Found via a live-schema-vs-catalog diff (v6.0.0).

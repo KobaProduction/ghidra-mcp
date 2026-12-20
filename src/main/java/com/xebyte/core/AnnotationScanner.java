@@ -206,7 +206,7 @@ public class AnnotationScanner {
 
     /**
      * True if the caller asked for a dry run, whether "dry_run" arrived as a query
-     * param (?dry_run=true, what the Python bridge's registry.py synthesizes) or as
+     * param (?dry_run=true) or as
      * a JSON body field (what a direct-HTTP caller sends when it follows this
      * project's own "POST params go in the body" convention).
      */

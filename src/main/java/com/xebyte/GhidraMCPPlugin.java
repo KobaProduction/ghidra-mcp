@@ -664,7 +664,7 @@ public class GhidraMCPPlugin extends Plugin implements ApplicationLevelPlugin {
         // These routes are registered below via their own server.createContext(...)
         // calls (utility/server/project/tool endpoints that predate the @McpTool
         // convention), so they are already live and callable. Without this they
-        // stayed invisible in /mcp/schema -- and therefore invisible to the Python
+        // stayed invisible in /mcp/schema -- and therefore invisible to the Java
         // bridge's dynamic tool discovery -- even though a caller who knew the raw
         // path could reach them. Found via a live-schema-vs-catalog diff (v6.0.0).
         com.xebyte.core.ManualToolDescriptors.addAll(scanner,
@@ -1011,8 +1011,8 @@ public class GhidraMCPPlugin extends Plugin implements ApplicationLevelPlugin {
         // analyze_function_completeness) blocks every subsequent request strictly
         // FIFO — including cheap read-only ones like /mcp/schema which have no
         // EDT dependency. Measured: /mcp/schema (15ms at idle) took 54,000ms
-        // while a batch call was in flight. See tests/performance/
-        // test_http_concurrency.py.
+        // while a batch call was in flight. See the bulk benchmark in
+        // tests/performance/.
         //
         // WHY POOL SIZE = 3 (not 8): every write endpoint and most read
         // endpoints call SwingUtilities.invokeAndWait, which acquires the EDT.
@@ -1417,7 +1417,7 @@ public class GhidraMCPPlugin extends Plugin implements ApplicationLevelPlugin {
      * Fixes: Issue #1 (args support via setScriptArgs), Issue #2 (OSGi path
      * resolution by copying to ~/ghidra_scripts/), Issue #5 (timeout protection).
      *
-     * @param scriptPath Path to the script file (.java or .py), or just a filename
+     * @param scriptPath Path to the script file (.java), or just a filename
      * @param scriptArgs Optional space-separated arguments for the script
      * @return Script output or error message
      */

@@ -9,30 +9,12 @@ on:
         description: "Path to the Ghidra install on the self-hosted runner"
         required: true
         default: "F:\\ghidra_12.1.2_PUBLIC"
-      test_tier:
-        description: "Deploy regression tier to run"
-        required: true
-        type: choice
-        default: "release"
-        options:
-          - release
-          - selected-contract
-          - benchmark-read
-          - benchmark-write
-          - multi-program
-          - negative-contract
-          - endpoint-catalog
   workflow_call:
     inputs:
       ghidra_path:
         description: "Path to the Ghidra install on the self-hosted runner"
         required: true
         type: string
-      test_tier:
-        description: "Deploy regression tier to run"
-        required: false
-        type: string
-        default: "release"
 
 # OSSF Scorecard Token-Permissions: default to read-only. The
 # regression runner reads the checked-out tree and uploads test
@@ -49,7 +31,6 @@ jobs:
     timeout-minutes: 30
     env:
       GHIDRA_REGRESSION_PATH: ${{ inputs.ghidra_path || vars.GHIDRA_PATH || 'F:\ghidra_12.1.2_PUBLIC' }}
-      GHIDRA_REGRESSION_TIER: ${{ inputs.test_tier || 'release' }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v4
@@ -59,34 +40,13 @@ jobs:
         with:
           java-version: "21"
           distribution: "temurin"
-          cache: maven
+          cache: gradle
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
-        with:
-          enable-cache: true
-
-      - name: Set up Python and dependencies
+      - name: Verify the Java transport and disposable headless worker
         shell: powershell
         run: |
-          uv python install 3.13
-          uv sync --python 3.13 --group test
-
-      - name: Build Benchmark.dll
-        shell: powershell
-        run: uv run python fun-doc\benchmark\build.py
-
-      - name: Install Ghidra jars
-        shell: powershell
-        run: uv run python -m tools.setup install-ghidra-deps --ghidra-path "$env:GHIDRA_REGRESSION_PATH"
-
-      - name: Build extension
-        shell: powershell
-        run: uv run python -m tools.setup build
-
-      - name: Deploy and run release regression
-        shell: powershell
-        run: uv run python -m tools.setup deploy --ghidra-path "$env:GHIDRA_REGRESSION_PATH" --test "$env:GHIDRA_REGRESSION_TIER"
+          $env:GHIDRA_INSTALL_DIR = $env:GHIDRA_REGRESSION_PATH
+          .\gradlew.bat --no-daemon engineTest mcpJar buildExtension
 
       - name: Upload test artifacts
         if: always()
@@ -94,7 +54,6 @@ jobs:
         with:
           name: release-regression-artifacts
           path: |
-            tests/junit.xml
-            target/*.zip
-            deploy-debug.log
+            build/distributions/*.zip
+            build/libs/ghidra-mcp-stdio.jar
           if-no-files-found: ignore

@@ -106,20 +106,10 @@ jobs:
 
         echo "Installed 15 Ghidra JARs to Maven local repository"
 
-    - name: Install uv (Python build + test gate)
-      uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
-      with:
-        enable-cache: true
-
-    - name: Set up Python (offline test gate)
-      run: uv python install 3.12
-
     - name: Offline test gate (block pre-release on red tests)
       run: |
         echo "Running offline Java tests..."
-        mvn -q test -Pcoverage-gate -Dtest='com.xebyte.offline.*Test,com.xebyte.core.*Test'
-        echo "Running Python unit tests..."
-        uv run --python 3.12 --group test python -m pytest tests/unit/ --no-cov -q
+        mvn -q test -Pcoverage-gate -Dtest='com.xebyte.offline.*Test,com.xebyte.core.*Test,com.xebyte.mcp.*Test'
         echo "✅ Offline test gate passed"
 
     - name: Build with Maven
@@ -129,11 +119,8 @@ jobs:
         echo "Build complete."
         ls -la target/GhidraMCP-*.zip 2>/dev/null || ls -la target/*.zip
 
-    - name: Build Python bridge wheel
-      run: |
-        echo "Building bridge wheel with uv..."
-        uv build
-        ls -la dist/
+    - name: Package standalone Java MCP
+      run: GHIDRA_INSTALL_DIR="$PWD/ghidra_${{ env.GHIDRA_VERSION }}_PUBLIC" bash gradlew --no-daemon mcpJar
 
     - name: Create pre-release tag
       run: |
@@ -170,8 +157,7 @@ jobs:
           fi
         fi
 
-        # Copy essential files (bridge ships as a wheel)
-        cp dist/ghidra_mcp_bridge-*.whl release/
+        cp build/libs/ghidra-mcp-stdio.jar release/
         cp README.md release/
         [ -f LICENSE ] && cp LICENSE release/
 
@@ -182,7 +168,7 @@ jobs:
       run: |
         VERSION="${{ github.event.inputs.version }}"
         BRANCH="${{ github.event.inputs.branch }}"
-        MCP_TOOLS=$(python3 -c "import json; print(json.load(open('tests/endpoints.json'))['total_endpoints'])" 2>/dev/null || echo "unknown")
+        MCP_TOOLS=$(jq -er '.total_endpoints' tests/endpoints.json)
 
         cat > release_notes.md << GENEOF
         # GhidraMCP ${VERSION} Pre-Release
@@ -207,8 +193,7 @@ jobs:
         Same as stable releases:
         1. In Ghidra: **File > Install Extensions > Add** and select the ZIP
         2. Restart Ghidra, enable plugin
-        3. \`uv tool install ./ghidra_mcp_bridge-${VERSION}-py3-none-any.whl\` (or \`pip install\` the wheel)
-        4. \`bridge-mcp-ghidra\` (or \`python -m bridge_mcp_ghidra\`)
+        3. Run \`java -jar ghidra-mcp-stdio.jar\` from your MCP client.
 
         ---
 

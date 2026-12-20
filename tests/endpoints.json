@@ -802,8 +802,7 @@
         "cwd",
         "timeout_seconds",
         "program",
-        "offer",
-        "python_executable"
+        "offer"
       ],
       "description": "Launch an executable through Ghidra's Trace RMI debugger launcher"
     },

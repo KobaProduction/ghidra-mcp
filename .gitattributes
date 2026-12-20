@@ -8,3 +8,6 @@ tests/fixtures/sunplus_sphe_audio_dsp/dts_dm16_evidence_20261014.txt text eol=lf
 *.ldefs text eol=lf
 *.pspec text eol=lf
 *.sinc text eol=lf
+
+*.sh text eol=lf
+gradlew text eol=lf

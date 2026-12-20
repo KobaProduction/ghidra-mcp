@@ -4,8 +4,6 @@
 #
 # Covers every package ecosystem in the repo:
 #   * GitHub Actions used by the workflows under .github/workflows/
-#   * Python requirements at the repo root (bridge runtime + test + debugger)
-#   * Python requirements under fun-doc/ (the documentation workflow)
 #   * Maven (pom.xml) for the Java plugin
 #   * Gradle (build.gradle) for the alternate Gradle build path
 #
@@ -26,25 +24,6 @@ updates:
     labels:
       - dependencies
       - github-actions
-
-  - package-ecosystem: pip
-    directory: "/"
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
-    labels:
-      - dependencies
-      - python
-
-  - package-ecosystem: pip
-    directory: "/fun-doc"
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
-    labels:
-      - dependencies
-      - python
-      - fun-doc
 
   - package-ecosystem: maven
     directory: "/"

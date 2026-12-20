@@ -39,7 +39,6 @@ jobs:
     uses: ./.github/workflows/release-regression.yml
     with:
       ghidra_path: ${{ github.event.inputs.ghidra_path }}
-      test_tier: release
 
   create-release:
     runs-on: ubuntu-latest
@@ -112,23 +111,13 @@ jobs:
         mvn -q install:install-file -Dfile="${GHIDRA_DIR}/Ghidra/Debug/Debugger-rmi-trace/lib/Debugger-rmi-trace.jar"         -DgroupId=ghidra -DartifactId=Debugger-rmi-trace        -Dversion=${GV} -Dpackaging=jar
         echo "✅ Installed 18 Ghidra JARs to Maven local repository"
 
-    - name: Install uv (Python build + test gate)
-      uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
-      with:
-        enable-cache: true
-
-    - name: Set up Python (offline test gate)
-      run: uv python install 3.12
-
     - name: Offline test gate (block release on red tests)
       run: |
         # A tagged release must not ship if the offline tiers are red. Integration
         # tests need live Ghidra and stay on the self-hosted release-regression path;
         # here we run everything that passes without a Ghidra server.
         echo "Running offline Java tests..."
-        mvn -q test -Pcoverage-gate -Dtest='com.xebyte.offline.*Test,com.xebyte.core.*Test'
-        echo "Running Python unit tests..."
-        uv run --python 3.12 --group test python -m pytest tests/unit/ --no-cov -q
+        mvn -q test -Pcoverage-gate -Dtest='com.xebyte.offline.*Test,com.xebyte.core.*Test,com.xebyte.mcp.*Test'
         echo "✅ Offline test gate passed"
 
     - name: Build with Maven
@@ -138,12 +127,8 @@ jobs:
         echo "Build complete. Artifacts:"
         ls -la target/
 
-    - name: Build Python bridge wheel
-      run: |
-        echo "Building bridge wheel with uv..."
-        uv build
-        echo "Built distributions:"
-        ls -la dist/
+    - name: Package standalone Java MCP
+      run: GHIDRA_INSTALL_DIR="$PWD/ghidra_${{ env.GHIDRA_VERSION }}_PUBLIC" bash gradlew --no-daemon mcpJar
 
     - name: Verify build
       run: |
@@ -181,9 +166,7 @@ jobs:
           fi
         fi
 
-        # Copy Python MCP bridge wheel (deps are declared in the wheel metadata)
-        cp dist/ghidra_mcp_bridge-*.whl release/
-        BRIDGE_WHEEL=$(basename $(ls dist/ghidra_mcp_bridge-*.whl | head -1))
+        cp build/libs/ghidra-mcp-stdio.jar release/
 
         # Copy README and LICENSE
         cp README.md release/
@@ -191,7 +174,7 @@ jobs:
 
         # Create installation instructions
         # Use endpoints.json as authoritative tool count (maintained by tests)
-        MCP_TOOLS=$(python3 -c "import json; print(json.load(open('tests/endpoints.json'))['total_endpoints'])" 2>/dev/null || echo "193")
+        MCP_TOOLS=$(jq -er '.total_endpoints' tests/endpoints.json)
         cat > release/INSTALLATION.md << INSTEOF
         # GhidraMCP Installation Instructions
 
@@ -201,24 +184,12 @@ jobs:
            - In Ghidra: **File > Install Extensions > Add** and select \`GhidraMCP-${{ steps.version.outputs.VERSION }}.zip\`
            - Restart Ghidra and enable the plugin: **File > Configure > Configure All Plugins > GhidraMCP**
 
-        2. **Install the Python bridge (ships its own dependencies):**
-           \`\`\`bash
-           # with uv (recommended)
-           uv tool install ./${BRIDGE_WHEEL}
-           # or with pip
-           pip install ./${BRIDGE_WHEEL}
-           \`\`\`
-
-        3. **Run the MCP Server:**
-           \`\`\`bash
-           bridge-mcp-ghidra            # console script
-           # or: python -m bridge_mcp_ghidra
-           \`\`\`
+        2. Start the engine and run \`java -jar ghidra-mcp-stdio.jar\` from your MCP client.
 
         ## What's Included
 
         - \`GhidraMCP-${{ steps.version.outputs.VERSION }}.zip\` - Ghidra extension
-        - \`${BRIDGE_WHEEL}\` - MCP server wheel (${MCP_TOOLS} tools)
+        - ghidra-mcp-stdio.jar — Java MCP transport
         - \`README.md\` - Complete documentation
 
         For detailed documentation, see the [README](https://github.com/bethington/ghidra-mcp#readme).
@@ -243,15 +214,7 @@ jobs:
       run: |
         VERSION="${{ steps.version.outputs.VERSION }}"
         # Use endpoints.json as authoritative tool count (maintained by tests)
-        MCP_TOOLS=$(python3 -c "import json; print(json.load(open('tests/endpoints.json'))['total_endpoints'])" 2>/dev/null || echo "193")
-        # Count GUI endpoints: direct createContext + shared EndpointRegistry entries
-        GUI_DIRECT=$(grep -cP '(?:server|httpServer)\.createContext\(' src/main/java/com/xebyte/GhidraMCPPlugin.java 2>/dev/null || echo "0")
-        REGISTRY=$(grep -cP '(?:get|post)\(\s*"/' src/main/java/com/xebyte/core/EndpointRegistry.java 2>/dev/null || echo "0")
-        GUI_EPS=$((GUI_DIRECT + REGISTRY))
-        # Count headless endpoints: direct createContext + shared EndpointRegistry entries
-        HEADLESS_DIRECT=$(grep -cP '(?:server|httpServer)\.createContext\(' src/main/java/com/xebyte/headless/GhidraMCPHeadlessServer.java 2>/dev/null || echo "0")
-        HEADLESS_EPS=$((HEADLESS_DIRECT + REGISTRY))
-
+        MCP_TOOLS=$(jq -er '.total_endpoints' tests/endpoints.json)
         cat > release_notes.md << GENEOF
         # GhidraMCP Release ${VERSION}
 
@@ -261,9 +224,7 @@ jobs:
 
         | Metric | Value |
         |--------|-------|
-        | **MCP Tools** | ${MCP_TOOLS} |
-        | **GUI Endpoints** | ${GUI_EPS} |
-        | **Headless Endpoints** | ${HEADLESS_EPS} |
+        | **Combined endpoint catalog** | ${MCP_TOOLS} |
         | **Java** | 21 LTS |
         | **Ghidra** | ${{ env.GHIDRA_VERSION }} |
 
@@ -273,13 +234,12 @@ jobs:
         2. In Ghidra: **File > Install Extensions > Add** and select the ZIP
         3. Restart Ghidra, enable plugin: **File > Configure > Configure All Plugins > GhidraMCP**
         4. Start server: **Tools > GhidraMCP > Start MCP Server**
-        5. Install Python bridge: \`uv tool install ./ghidra_mcp_bridge-${VERSION}-py3-none-any.whl\` (or \`pip install\` the same wheel)
-        6. Run: \`bridge-mcp-ghidra\` (or \`python -m bridge_mcp_ghidra\`)
+        5. Run \`java -jar ghidra-mcp-stdio.jar\` from your MCP client.
 
         ## What's Included
 
         - **GhidraMCP-${VERSION}.zip** — Ghidra extension (GUI plugin)
-        - **ghidra_mcp_bridge-${VERSION}-py3-none-any.whl** — MCP protocol bridge wheel (${MCP_TOOLS} tools)
+        - ghidra-mcp-stdio.jar — Java MCP transport
 
         See [CHANGELOG.md](https://github.com/bethington/ghidra-mcp/blob/main/CHANGELOG.md) for detailed release notes.
         See [README.md](https://github.com/bethington/ghidra-mcp#readme) for full documentation.
@@ -318,7 +278,7 @@ jobs:
         body_path: ${{ steps.check_release.outputs.EXISTS == 'false' && 'release_notes.md' || '' }}
         files: |
           release/GhidraMCP-${{ steps.version.outputs.VERSION }}.zip
-          release/ghidra_mcp_bridge-${{ steps.version.outputs.VERSION }}-py3-none-any.whl
+          release/ghidra-mcp-stdio.jar
           release/README.md
           release/INSTALLATION.md
         draft: false
@@ -334,6 +294,7 @@ jobs:
         VERSION="${{ steps.version.outputs.VERSION }}"
         echo "Verifying release assets for ${TAG}..."
         ASSETS=$(gh release view "${TAG}" --json assets --jq '.assets[].name')
+        grep -Fxq 'ghidra-mcp-stdio.jar' <<< "$ASSETS" || { echo "Missing Java MCP JAR"; exit 1; }
         echo "Assets found:"
         echo "$ASSETS"
         if echo "$ASSETS" | grep -q "GhidraMCP-${VERSION}.zip"; then
@@ -360,8 +321,8 @@ jobs:
         echo "" >> $GITHUB_STEP_SUMMARY
         echo "### 📦 Artifacts" >> $GITHUB_STEP_SUMMARY
         echo "- **Plugin:** GhidraMCP-${{ steps.version.outputs.VERSION }}.zip" >> $GITHUB_STEP_SUMMARY
-        MCP_TOOLS=$(python3 -c "import json; print(json.load(open('tests/endpoints.json'))['total_endpoints'])" 2>/dev/null || echo "193")
-        echo "- **MCP Server:** ghidra_mcp_bridge-${{ steps.version.outputs.VERSION }}-py3-none-any.whl (${MCP_TOOLS} tools)" >> $GITHUB_STEP_SUMMARY
+        MCP_TOOLS=$(jq -er '.total_endpoints' tests/endpoints.json)
+        echo "- **MCP Server:** ghidra-mcp-stdio.jar" >> $GITHUB_STEP_SUMMARY
         echo "- **Documentation:** README.md, INSTALLATION.md" >> $GITHUB_STEP_SUMMARY
         echo "" >> $GITHUB_STEP_SUMMARY
         echo "### 🔗 Links" >> $GITHUB_STEP_SUMMARY

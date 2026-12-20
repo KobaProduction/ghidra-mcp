@@ -107,7 +107,7 @@ Priority: Medium - helpful for malware analysis
 3. Make changes and test
    ```bash
    mvn clean test  # Run tests
-   python -m pytest tests/  # Python tests
+   ./gradlew engineTest mcpJar buildExtension
    ```
 
 4. Commit with clear message
@@ -137,94 +137,7 @@ Priority: Medium - helpful for malware analysis
 
 **Steps**:
 
-1. Understand tool categories in `python/bridge_mcp_ghidra/` (static tools live in `static_tools.py` / `debugger.py`):
-   ```python
-   @mcp.tool()
-   def my_new_tool(param1: str, param2: int = 0) -> dict:
-       """
-       Brief description of what tool does.
-       
-       Args:
-           param1: Description
-           param2: Description (default: 0)
-       
-       Returns:
-           Dictionary with results
-       
-       Use when: Specific use case
-       """
-       # Implementation
-       endpoint = "/my_endpoint"
-       return safe_get(endpoint, {"param1": param1, "param2": param2})
-   ```
-
-2. Add Java endpoint in `GhidraMCPPlugin.java`:
-   ```java
-   @Override
-   public void processEvent(PluginEvent event) {
-       if (httpServer == null) return;
-       
-       // Add route handler
-       httpServer.createContext("/my_endpoint", exchange -> {
-           String param1 = getParam(exchange, "param1");
-           // Implementation
-           sendResponse(exchange, result);
-       });
-   }
-   ```
-
-3. Document in `tests/endpoints.json`:
-   ```json
-   {
-     "path": "/my_new_tool",
-     "method": "GET",
-     "category": "analysis",
-     "params": ["param1", "param2", "program"],
-     "description": "Brief description."
-   }
-   ```
-
-4. Add example in `examples/`:
-   ```python
-   # examples/use-new-tool.py
-   result = my_new_tool("example")
-   print(result)
-   ```
-
-5. Test and commit:
-   ```bash
-   git commit -m "feat: Add my_new_tool() for analysis
-
-   - Implements /my_endpoint in REST API
-   - Adds MCP tool wrapper in Python bridge
-   - Includes example usage
-   - Tested on sample binary
-   
-   Contributes to: #456"
-   ```
-
-#### 3c. Improve Documentation
-
-**What to contribute**:
-- Fix typos
-- Add examples
-- Clarify confusing sections
-- Add troubleshooting steps
-- Update outdated information
-
-**How**:
-```bash
-# 1. Edit documentation
-vim tests/endpoints.json
-
-# 2. Preview if possible
-cat tests/endpoints.json | grep "my_section"
-
-# 3. Commit
-git commit -m "docs: Clarify batch operation performance benefits"
-```
-
----
+Implement the Java endpoint, update `tests/endpoints.json`, and verify it through `/mcp/schema`. Add Java tests for both valid and rejected calls.
 
 ## Code Style & Standards
 
@@ -236,7 +149,7 @@ Use this checklist whenever you touch Ghidra services, headless code, or bundled
 - Ghidra transactions started with `startTransaction(...)` must always end in `finally` with the correct success flag.
 - Opened `Program`, `DomainObject`, or project resources must be released on every exit path.
 - `ProcessBuilder` or `subprocess` launches must have an explicit lifecycle decision: either detached fire-and-forget with a comment explaining why, or a waited/observed child with exit-code handling.
-- Child-process stdout/stderr streams must be drained and closed. Prefer try-with-resources in Java and context-managed pipes in Python.
+- Child-process stdout/stderr streams must be drained and closed. Prefer try-with-resources in Java.
 - Long-running waits need a timeout or an explicit justification for blocking indefinitely.
 - If a script intentionally blocks on an external tool, surface enough logging to show what command ran and whether it exited cleanly.
 - New endpoints and automation paths should prefer bounded network timeouts over unbounded waits.
@@ -258,44 +171,6 @@ private String analyzeFunction(String functionName) {
 }
 ```
 
-### Python (python/bridge_mcp_ghidra/)
-
-```python
-@mcp.tool()
-def my_tool(param: str, optional: int = 0) -> dict:
-    """
-    Clear docstring explaining purpose.
-    
-    Args:
-        param: Description
-        optional: Description (default: 0)
-    
-    Returns:
-        Dictionary result
-    """
-    try:
-        # Validate inputs
-        if not param:
-            raise ValueError("param cannot be empty")
-        
-        # Make request
-        result = safe_get("/endpoint", {"param": param})
-        return result
-    except Exception as e:
-        logger.error(f"Tool error: {e}")
-        raise
-```
-
-**Style Guide**:
-- PEP 8 for Python
-- Use type hints
-- Clear variable names (not `x`, `y`, `z`)
-- Comment complex logic
-- Error handling with try/except
-- Logging for debugging
-
----
-
 ## Testing
 
 ### Java Tests
@@ -315,28 +190,7 @@ public void testDecompileFunction() {
 mvn test
 ```
 
-### Python Tests
-```python
-# tests/test_bridge.py
-
-def test_list_functions():
-    functions = list_functions(limit=10)
-    assert isinstance(functions, list)
-    assert all("name" in f for f in functions)
-```
-
-**Run tests**:
-```bash
-pytest tests/ -v
-```
-
-**Add tests for**:
-- New functionality
-- Edge cases
-- Error handling
-- Performance critical paths
-
----
+See the [Java test guide](docs/TESTING.md).
 
 ## Pull Request Process
 
@@ -402,48 +256,7 @@ pytest tests/ -v
 
 ## Development Setup
 
-### Prerequisites
-- Java 21 LTS
-- Apache Maven 3.9+
-- Python 3.10+
-- Ghidra 12.1
-
-### Local Development
-```bash
-# 1. Clone repository
-git clone https://github.com/YOUR-USERNAME/ghidra-mcp.git
-cd ghidra-mcp
-
-# 2. Run preflight against your Ghidra install
-python -m tools.setup preflight --ghidra-path "C:\path\to\ghidra"
-
-# 3. Install prerequisites
-python -m tools.setup ensure-prereqs --ghidra-path "C:\path\to\ghidra"
-
-# 4. Build plugin artifacts
-python -m tools.setup build
-
-# 5. Run MCP server
-uv run bridge-mcp-ghidra      # or: python -m bridge_mcp_ghidra
-
-# 6. Run tests
-python -m tools.setup run-tests
-pytest tests/ -v
-```
-
-### Building Documentation
-```bash
-# Tools are auto-documented from docstrings
-# Manually update docs/ folder
-
-# Preview markdown
-cat tests/endpoints.json | more
-
-# Check for linting errors (optional)
-markdownlint docs/
-```
-
----
+Follow the [Java 21 build and test workflow](README.md).
 
 ## Commit Message Convention
 

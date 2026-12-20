@@ -790,7 +790,7 @@ public final class NamingConventions {
      * therefore demanded an action that structurally could not change its own
      * count: measured on PD2_EXT.dll (2 of the 5 it flagged) and ~180 globals
      * corpus-wide. Two oracles for one question is the bug; this method is the
-     * single Java-side answer, and d2moo_types.PLACEHOLDERS is its Python twin.
+     * canonical list of placeholder names.
      * Keep the two sets in step.
      *
      * Decoration is stripped first: {@code getName()} on a pointer-to-pointer

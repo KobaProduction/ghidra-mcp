@@ -6,7 +6,7 @@
 // code, eliminating the need for fun-doc workers to spend LLM tokens
 // classifying or naming this code.
 //
-// Pairs with `fun-doc/library_code_detector.py`: PDB handles what Microsoft
+// PDB handles what Microsoft
 // published (CRT, MSVCRT, MFC, etc.); the heuristic detector catches the rest
 // (statically-linked code without PdbInformation metadata, e.g. third-party
 // builds linked without /DEBUG).

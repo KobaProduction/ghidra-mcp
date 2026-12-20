@@ -2440,7 +2440,7 @@ public class AnalysisService {
             //
             // The runaway work STILL executes on the EDT in the background —
             // we cannot cancel Swing tasks — but at least our HTTP thread is
-            // freed and the Python scan side records this function as failed
+            // freed and the calling client records this function as failed
             // and keeps processing the rest of the batch.
             // 90s = 60s decompile (DECOMPILE_TIMEOUT_SECONDS, the hard cap
             // inside DecompInterface.decompileFunction) + 30s buffer for the

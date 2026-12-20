@@ -22,7 +22,7 @@ import java.util.regex.Pattern;
  * reflection. Routes registered directly via {@code createContext}/
  * {@code safeContext} (utility/server/project/tool endpoints that predate the
  * annotation-scanner convention) were fully live and callable but invisible in
- * the schema — and therefore invisible to the Python bridge's dynamic tool
+ * the schema — and therefore invisible to the MCP client's dynamic tool
  * discovery — found via a live-schema-vs-catalog diff while investigating a
  * "272 vs 222 tools" release-notes discrepancy (v6.0.0).
  * {@link ManualToolDescriptors} closes that gap with a hand-maintained

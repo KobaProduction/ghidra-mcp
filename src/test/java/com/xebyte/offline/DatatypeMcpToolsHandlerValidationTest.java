@@ -106,8 +106,8 @@ public class DatatypeMcpToolsHandlerValidationTest extends TestCase {
     // that constructed these types standalone were removed after CI showed
     // the unbounded transitive chain; they tested Ghidra's API contract
     // rather than the endpoint fix anyway. The endpoint-path test below
-    // (testCreateFunctionSignatureRequiresProgram) and the integration suite
-    // (tests/integration/test_safe_write_endpoints.py) provide coverage.
+    // (testCreateFunctionSignatureRequiresProgram)
+    // provides coverage.
 
     /**
      * H05: createFunctionSignature endpoint with stub provider returns

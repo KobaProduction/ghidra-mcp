@@ -12,7 +12,7 @@ services:
       GHIDRA_MCP_PROJECT_ROOT: "/projects"
       GHIDRA_MCP_SCRIPT_ROOT: "/artifacts/scripts"
       GHIDRA_MCP_SCRIPT_CACHE: "/tmp/ghidra-script-cache"
-      GHIDRA_MCP_WORKER_COUNT: "2"
+      GHIDRA_MCP_WORKER_COUNT: "1"
       GHIDRA_MCP_WORKER_JAVA_OPTS: "-Xmx1024m -XX:+UseG1GC"
       JAVA_OPTS: "-Xmx1024m -XX:+UseG1GC"
     volumes:
@@ -24,9 +24,7 @@ services:
     cpus: 6
     pids_limit: 768
     healthcheck:
-      # Worker 0 may be intentionally hard-stopped while the supervisor and
-      # remaining workers stay operational. Probe the control plane instead.
-      test: ["CMD-SHELL", "test -p /data/bridge/worker-control.fifo && kill -0 1"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8089/check_connection || exit 1"]
       interval: 30s
       timeout: 10s
       start_period: 90s
@@ -36,31 +34,29 @@ services:
         aliases:
           - ghidra
 
-  bridge:
+  mcp:
     build:
       context: .
-      dockerfile: docker/Dockerfile.bridge
+      dockerfile: docker/Dockerfile
+    entrypoint: ["java", "-cp", "/app/GhidraMCP.jar:/opt/ghidra/Ghidra/Framework/Generic/lib/*", "com.xebyte.mcp.GhidraMcp"]
+    command: ["--transport", "streamable-http"]
     restart: unless-stopped
     environment:
       GHIDRA_MCP_URL: "http://ghidra:8089/"
-      GHIDRA_MCP_FILE_ROOT: "/artifacts"
-      GHIDRA_MCP_WORKER_URLS: "http://ghidra:8089,http://ghidra:8090"
       GHIDRA_MCP_REQUIRE_PROGRAM_SELECTORS: "1"
-      GHIDRA_MCP_MAX_CONCURRENT_REQUESTS: "2"
-      GHIDRA_MCP_AUTH_TOKEN: "${GHIDRA_MCP_AUTH_TOKEN}"
-      GHIDRA_MCP_TRUSTED_HOSTS: "ghidra"
-      GHIDRA_MCP_ALLOWED_HOSTS: "ghidra-mcp,bridge,localhost,127.0.0.1"
-      GHIDRA_MCP_SESSION_SETTINGS_PATH: "/data/bridge/project_session_settings.json"
+      GHIDRA_MCP_AUTH_TOKEN: "${GHIDRA_MCP_AUTH_TOKEN:?Set a shared engine token}"
+      MCP_HOST: "0.0.0.0"
+      MCP_PORT: "8081"
     depends_on:
       ghidra:
         condition: service_healthy
-    volumes:
-      - ghidra-data:/data
-      - koba-artifacts:/artifacts
+    healthcheck:
+      test: ["CMD-SHELL", "test \"$$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8081/mcp)\" = 401"]
     networks:
       coolify:
         aliases:
           - ghidra-mcp
+          - bridge
 
 volumes:
   ghidra-data:

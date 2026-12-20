@@ -1,18 +1,16 @@
 #!/bin/sh
-# Runtime image acceptance. Use only the three independent smoke scripts;
+# Runtime image acceptance. Use only the architecture smoke script;
 # compiling the entire user-script bundle can fail on unrelated Java sources.
 set -eu
 
 ghidra_home=${GHIDRA_HOME:-/opt/ghidra}
 script_source=${1:-/app/ghidra_scripts}
-fixture_source=${2:-/app/test-fixtures}
 test -r "$ghidra_home/Ghidra/Processors/SunplusSPHEAudioDSP/data/languages/sunplus_sphe_audio_dsp.sla"
-test -r "$fixture_source/srvdsp.bin"
 
 smoke=$(mktemp -d)
 trap 'rm -rf -- "$smoke"' EXIT
 mkdir "$smoke/scripts" "$smoke/projects"
-for name in SunplusDSPDecodeSmoke.java SunplusSrvdspAnalyze.java SunplusSrvdspAcceptance.java; do
+for name in SunplusDSPDecodeSmoke.java; do
     cp "$script_source/$name" "$smoke/scripts/$name"
 done
 
@@ -42,12 +40,5 @@ run_checked 'SunplusDSPDecodeSmoke.java> SUNPLUS_DSP_DECODE_SMOKE=PASS' "$smoke/
     -loader BinaryLoader -processor SunplusSPHEAudioDSP:BE:16:default \
     -cspec default -noanalysis -scriptPath "$smoke/scripts" \
     -postScript SunplusDSPDecodeSmoke.java -deleteProject
-
-run_checked 'SunplusSrvdspAcceptance.java> SUNPLUS_SRVDSP_ACCEPTANCE=PASS' "$smoke/srvdsp.log" \
-    "$smoke/projects" sunplus-srvdsp -import "$fixture_source/srvdsp.bin" \
-    -loader BinaryLoader -processor SunplusSPHEAudioDSP:BE:16:default \
-    -cspec default -scriptPath "$smoke/scripts" \
-    -postScript SunplusSrvdspAnalyze.java -postScript SunplusSrvdspAcceptance.java \
-    -deleteProject
 
 echo SUNPLUS_IMAGE_ACCEPTANCE_PASS

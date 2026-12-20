@@ -29,9 +29,9 @@ public class ProgramOpenFailureMessageTest {
         assertTrue("must preserve Ghidra's own diagnosis",
                 message.contains("Minor language change 4.6 -> 4.7"));
         assertTrue("must name the tool that can actually fix it",
-                message.contains("scripts/upgrade_project_language.py"));
-        assertTrue("must scope the suggested command to the right folder",
-                message.contains("--folder /Vanilla/1.01"));
+                message.contains("Ghidra CodeBrowser"));
+        assertTrue("must scope the diagnostic to the right folder",
+                message.contains("Project folder /Vanilla/1.01"));
         assertTrue("must explain why this endpoint cannot do it",
                 message.contains("exclusive checkout"));
     }
@@ -40,7 +40,7 @@ public class ProgramOpenFailureMessageTest {
     public void majorLanguageChangeIsAlsoRecognised() {
         String message = ProgramScriptService.describeOpenFailure(
                 new IOException("Major language change 4.6 -> 5.0"), "/Vanilla/1.02/Fog.dll");
-        assertTrue(message.contains("scripts/upgrade_project_language.py"));
+        assertTrue(message.contains("Ghidra CodeBrowser"));
     }
 
     @Test
@@ -48,7 +48,7 @@ public class ProgramOpenFailureMessageTest {
         String message = ProgramScriptService.describeOpenFailure(
                 new IOException("this file was created with an older version of Ghidra"),
                 "/Vanilla/1.03/Storm.dll");
-        assertTrue(message.contains("scripts/upgrade_project_language.py"));
+        assertTrue(message.contains("Ghidra CodeBrowser"));
     }
 
     @Test
@@ -72,8 +72,8 @@ public class ProgramOpenFailureMessageTest {
     public void rootLevelProgramYieldsRootFolderInTheSuggestion() {
         String message = ProgramScriptService.describeOpenFailure(
                 new IOException("Minor language change 4.6 -> 4.7"), "/D2Game.dll");
-        assertTrue("a top-level file must not suggest an empty --folder",
-                message.contains("--folder /"));
+        assertTrue("a top-level file must not suggest an empty Project folder",
+                message.contains("Project folder /"));
     }
 
     @Test
@@ -82,6 +82,6 @@ public class ProgramOpenFailureMessageTest {
         String message = ProgramScriptService.describeOpenFailure(
                 new IOException("Minor language change 4.6 -> 4.7"),
                 "/Vanilla/1.09d/Diablo II.exe");
-        assertTrue(message.contains("--folder /Vanilla/1.09d"));
+        assertTrue(message.contains("Project folder /Vanilla/1.09d"));
     }
 }

@@ -72,17 +72,7 @@ docs/
 
 ## Current Command Surface
 
-The supported operator workflow is Python-first:
-
-- `python -m tools.setup preflight`
-- `python -m tools.setup ensure-prereqs`
-- `python -m tools.setup build`
-- `python -m tools.setup deploy`
-- `python -m tools.setup start-ghidra`
-- `python -m tools.setup bump-version --new X.Y.Z`
-
-Documentation in this directory should prefer that command surface and should
-not point readers at removed wrapper-script workflows.
+Follow the [Java build and transport instructions](../README.md) and the [verification guide](TESTING.md). Older project-management and release documents describe historical versions.
 
 ## Maintenance Rules
 
