@@ -82,6 +82,19 @@ if [ -d "/app/lib" ]; then
     done
 fi
 
+# Build-only fixture mounted by BuildKit. Use the same classpath as the workers.
+if [[ "${1:-}" == "--firmware-auto-smoke" ]]; then
+    smoke="$(mktemp -d)"
+    trap 'rm -rf -- "$smoke"' EXIT
+    javac -proc:none -cp "$CLASSPATH" -d "$smoke" /app/FirmwareAutoSmoke.java
+    java -Djava.awt.headless=true -Duser.home="$smoke" -Dghidra.home="$GHIDRA_HOME" \
+        -cp "$smoke:$CLASSPATH" com.xebyte.headless.FirmwareAutoSmoke "$smoke" \
+        > "$smoke/result.log" 2>&1 || { cat "$smoke/result.log"; exit 1; }
+    cat "$smoke/result.log"
+    grep -Fxq 'FIRMWARE_AUTO_SMOKE_PASS' "$smoke/result.log"
+    exit 0
+fi
+
 # Worker pool configuration
 WORKER_COUNT=${GHIDRA_MCP_WORKER_COUNT:-1}
 WORKER_JAVA_OPTS=${GHIDRA_MCP_WORKER_JAVA_OPTS:-${JAVA_OPTS}}

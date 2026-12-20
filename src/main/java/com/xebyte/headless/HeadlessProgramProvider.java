@@ -1545,7 +1545,8 @@ public class HeadlessProgramProvider implements ProgramProvider {
                 analysisManager.reAnalyzeAll(addresses);
                 
                 // Wait for analysis to complete
-                com.xebyte.core.FirmwareGuidDiscovery.startAnalysis(analysisManager,monitor);
+                var firmware=com.xebyte.core.FirmwareGuidDiscovery.startAnalysis(analysisManager,monitor);
+                if (!firmware.isEmpty()) ghidra.program.util.GhidraProgramUtilities.markProgramAnalyzed(program);
                 
                 success = true;
             } finally {

@@ -1,10 +1,10 @@
 package com.xebyte.headless;
 
+import com.xebyte.core.FirmwareGuidCodec;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.UUID;
 
 /** PI dependency expression body, without the FFS section header.
  * These are dispatch predicates/ordering constraints, not function calls. */
@@ -18,12 +18,9 @@ final class FirmwareDepex {
 
     private static String guid(ByteBuffer input) {
         if (input.remaining() < 16) throw new IllegalArgumentException("Truncated DEPEX GUID");
-        long high = Integer.toUnsignedLong(input.getInt()) << 32
-            | (long) Short.toUnsignedInt(input.getShort()) << 16
-            | Short.toUnsignedInt(input.getShort());
-        long low = input.order(ByteOrder.BIG_ENDIAN).getLong();
-        input.order(ByteOrder.LITTLE_ENDIAN);
-        return new UUID(high, low).toString();
+        var id=FirmwareGuidCodec.decode(input.array(),input.arrayOffset()+input.position());
+        input.position(input.position()+16);
+        return id.toString();
     }
 
     static Expression parse(byte[] bytes, Phase phase) {

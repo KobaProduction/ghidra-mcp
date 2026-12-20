@@ -16,13 +16,11 @@ import ghidra.program.model.mem.MemoryBlock;
 import ghidra.program.model.symbol.SourceType;
 import ghidra.util.task.TaskMonitor;
 
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.BitSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -39,7 +37,9 @@ public final class FirmwareGuidDiscovery {
     private static final int MAX_DESTINATIONS=65_536, MAX_REFERENCES=250_000, MAX_MATCHES=2048;
     private static final int MAX_DATABASE_BYTES=2*1024*1024;
     private record Match(Address address, UUID guid, String name, Address from, String state) {}
-    private record Database(Map<UUID,String> names,String digest) {}
+    // A compact prefix filter avoids decoding every offset of a memory block.
+    // Only UUIDUtils supplies names and determines database membership.
+    private record Database(BitSet prefixes,String digest) {}
     private static volatile Database cached;
 
     private static Database database() throws Exception {
@@ -53,7 +53,9 @@ public final class FirmwareGuidDiscovery {
         String digest=sha(bytes);
         Database previous=cached;
         if (previous!=null && previous.digest().equals(digest)) return previous;
-        var names=new HashMap<UUID,String>();
+        if (!FirmwareGuidCodec.available()) throw new IllegalStateException("Firmware Utils unavailable");
+        if (previous!=null) throw new IllegalStateException("GUID database changed; restart this worker");
+        var prefixes=new BitSet();
         for (String line:new String(bytes,StandardCharsets.UTF_8).split("\\R")) {
             int comma=line.indexOf(',');
             if (comma!=36 || line.length()>1024) throw new IllegalStateException("Invalid native GUID database row");
@@ -61,10 +63,11 @@ public final class FirmwareGuidDiscovery {
             String name=line.substring(comma+1);
             if (name.isBlank() || name.chars().anyMatch(Character::isISOControl))
                 throw new IllegalStateException("Invalid native GUID database name");
-            String old=names.putIfAbsent(id,name);
-            if (old!=null && !old.equals(name)) throw new IllegalStateException("Ambiguous native GUID database");
+            if (!name.equals(FirmwareGuidCodec.lookup(id)))
+                throw new IllegalStateException("Firmware Utils GUID database mismatch");
+            prefixes.set((int)(id.getMostSignificantBits()>>>32)&0xfffff);
         }
-        Database loaded=new Database(Map.copyOf(names),digest);
+        Database loaded=new Database(prefixes,digest);
         cached=loaded;
         return loaded;
     }
@@ -83,10 +86,7 @@ public final class FirmwareGuidDiscovery {
         byte[] bytes=new byte[16];
         if (p.getMemory().getBytes(address,bytes)!=16)
             throw new IllegalStateException("Native GUID bytes incomplete");
-        ByteBuffer b=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
-        return new UUID(Integer.toUnsignedLong(b.getInt())<<32 |
-            (long)Short.toUnsignedInt(b.getShort())<<16 | Short.toUnsignedInt(b.getShort()),
-            b.order(ByteOrder.BIG_ENDIAN).getLong());
+        return FirmwareGuidCodec.decode(bytes,0);
     }
 
     static boolean occupied(Program p,Address start,int size,Address a) {
@@ -138,7 +138,8 @@ public final class FirmwareGuidDiscovery {
     }
 
     static boolean knownGuid(Program p, Address start) throws Exception {
-        return database().names().containsKey(guid(p,start));
+        database();
+        return FirmwareGuidCodec.lookup(guid(p,start))!=null;
     }
 
     // Only for a concrete address from a verified service argument. Native
@@ -222,7 +223,7 @@ public final class FirmwareGuidDiscovery {
 
     // Before the archive type is available, consider only untouched executable
     // storage. The normal discovery stage also verifies previously typed GUIDs.
-    private static Scan scan(Program p, DataType type, Database db, TaskMonitor monitor) throws Exception {
+    private static Scan scan(Program p, DataType type, TaskMonitor monitor) throws Exception {
         boolean early=type==null;
         var matches=new TreeMap<Address,Match>();
         var memory=p.getMemory();
@@ -239,7 +240,7 @@ public final class FirmwareGuidDiscovery {
             if (!eligibleBlock(p,block) || block.getEnd().subtract(a)<15) continue;
             if (early && !block.isExecute()) continue;
             UUID id=guid(p,a);
-            String name=db.names().get(id);
+            String name=FirmwareGuidCodec.lookup(id);
             if (name==null || id.equals(new UUID(0,0))) continue;
             Address from=null;
             boolean flowTarget=false;
@@ -281,13 +282,12 @@ public final class FirmwareGuidDiscovery {
 
         @Override public boolean added(Program p, AddressSetView set, TaskMonitor monitor, MessageLog log) {
             try {
-                Database db;
-                try { db=database(); }
+                try { database(); }
                 catch (java.io.IOException | IllegalStateException unavailable) {
                     log.appendMsg(getName(),"Skipping early GUID typing: "+unavailable.getMessage());
                     return false;
                 }
-                var plan=scan(p,null,db,monitor);
+                var plan=scan(p,null,monitor);
                 if (plan.bounded() || plan.matches().isEmpty()) return true;
                 monitor.checkCancelled();
                 var type=FirmwareUefiTypes.initialGuidType(p);
@@ -321,7 +321,7 @@ public final class FirmwareGuidDiscovery {
         }
     }
 
-    public static void startAnalysis(AutoAnalysisManager manager,TaskMonitor monitor) {
+    public static Map<String,Object> startAnalysis(AutoAnalysisManager manager,TaskMonitor monitor) {
         var p=manager.getProgram();
         EarlyGuids early=null;
         if (FirmwareUefiTypes.hasProvenance(p) && !ghidra.program.util.GhidraProgramUtilities.isAnalyzed(p)) {
@@ -332,7 +332,67 @@ public final class FirmwareGuidDiscovery {
         // Ghidra consumes analyzer errors. Propagate failures to the owning transaction.
         if (early!=null && early.failure!=null)
             throw new IllegalStateException("Initial firmware GUID analysis failed",early.failure);
+        if (early==null || !Boolean.parseBoolean(System.getenv("GHIDRA_MCP_AUTO_UEFI"))) return Map.of();
+        try {
+            monitor.checkCancelled();
+            var typing=FirmwareUefiTypes.run(p,false);
+            if (!Boolean.TRUE.equals(typing.get("complete")))
+                return JsonHelper.mapOf("complete",false,"typing",typing);
+            var tables=FirmwareTablePropagation.run(p,false);
+            monitor.checkCancelled();
+            var guids=run(p,false);
+            return JsonHelper.mapOf("complete",Boolean.TRUE.equals(tables.get("complete")) &&
+                Boolean.TRUE.equals(guids.get("complete")),"typing",typing,"tables",tables,"guids",guids);
+        } catch (Exception ex) {
+            throw new IllegalStateException("Automatic UEFI analysis failed: "+ex.getMessage(),ex);
+        }
     }
+
+    // UEFIHelper's broader byte search is useful even without a native xref.
+    // Keep these hits separate from the typed evidence and the relation graph.
+    // Read each chunk with a 15-byte lookahead so windows crossing a boundary
+    // are tested once, including the final complete window of a block.
+    private static Map<String,Object> unreferenced(Program p,Database db) {
+        final int chunk=64*1024, limit=8*1024*1024;
+        var buffer=new byte[chunk+15];
+        var samples=new ArrayList<Map<String,Object>>();
+        int scanned=0,decoded=0;
+        boolean bounded=false;
+        var memory=p.getMemory();
+        outer: for (var block:memory.getBlocks()) {
+            if (!eligibleBlock(p,block) || !block.isRead() || block.getSize()<16) continue;
+            long windows=block.getSize()-15;
+            for (long offset=0;offset<windows;offset+=chunk) {
+                int count=(int)Math.min(Math.min(chunk,windows-offset),limit-scanned);
+                if (count<=0) { bounded=true; break outer; }
+                Address start=block.getStart().add(offset);
+                try {
+                    if (memory.getBytes(start,buffer,0,count+15)!=count+15) { bounded=true; break outer; }
+                } catch (ghidra.program.model.mem.MemoryAccessException unreadable) {
+                    bounded=true; break outer;
+                }
+                for (int i=0;i<count;i++) {
+                    scanned++;
+                    int prefix=(buffer[i]&255) | ((buffer[i+1]&255)<<8) | ((buffer[i+2]&15)<<16);
+                    if (!db.prefixes().get(prefix)) continue;
+                    if (prefix==0 && java.util.Arrays.equals(buffer,i,i+16,ZERO,0,16)) continue;
+                    if (++decoded>MAX_DESTINATIONS) { bounded=true; break outer; }
+                    var id=FirmwareGuidCodec.decode(buffer,i);
+                    var name=FirmwareGuidCodec.lookup(id);
+                    if (name==null) continue;
+                    var at=start.add(i);
+                    if (p.getReferenceManager().hasReferencesTo(at) || conflict(p,at)!=null) continue;
+                    if (samples.size()>=8) { bounded=true; break outer; }
+                    samples.add(JsonHelper.mapOf("address",at.toString(),"address_space",at.getAddressSpace().getName(),
+                        "guid",id.toString(),"database_name",name));
+                }
+            }
+        }
+        return JsonHelper.mapOf("samples",samples,"bounded",bounded,"windows_scanned",scanned,
+            "evidence_kind","unreferenced_guid_bytes","read_only",true);
+    }
+
+    private static final byte[] ZERO=new byte[16];
 
     static Map<String,Object> run(Program p,boolean verifyOnly) throws Exception {
         var entry=FirmwareUefiTypes.run(p,true);
@@ -342,7 +402,7 @@ public final class FirmwareGuidDiscovery {
         DataType type=p.getDataTypeManager().getDataType(GUID);
         if (type==null || type.getLength()!=16) throw new IllegalStateException("Verified EFI_GUID type unavailable");
         var db=database();
-        var plan=scan(p,type,db,TaskMonitor.DUMMY);
+        var plan=scan(p,type,TaskMonitor.DUMMY);
         var matches=plan.matches();
         boolean bounded=plan.bounded();
         // Never mutate based on a truncated candidate plan.
@@ -393,7 +453,7 @@ public final class FirmwareGuidDiscovery {
             "candidate_count",matches.size(),"typed_count",typed,"blocked_count",blocked,"eligible_count",eligible,
             "created_count",created,"evidence_sha256",digest,"database_sha256",db.digest(),
             "evidence_kind","known_guid_bytes_with_native_data_reference","resolved_calls",0,
-            "samples",samples);
+            "samples",samples,"unreferenced_guids",unreferenced(p,db));
     }
 
     private FirmwareGuidDiscovery() {}

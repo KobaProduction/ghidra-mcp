@@ -7,8 +7,6 @@ import ghidra.program.model.listing.Data;
 import ghidra.program.model.listing.Program;
 import ghidra.program.model.util.StringPropertyMap;
 
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -64,11 +62,7 @@ final class FirmwareGuidRelations {
                 if (program.getMemory().getBytes(data.getAddress(), bytes) != bytes.length) {
                     throw new IllegalStateException("Incomplete native GUID data");
                 }
-                ByteBuffer b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
-                long high = Integer.toUnsignedLong(b.getInt()) << 32
-                        | (long) Short.toUnsignedInt(b.getShort()) << 16
-                        | Short.toUnsignedInt(b.getShort());
-                UUID id = new UUID(high, b.order(ByteOrder.BIG_ENDIAN).getLong());
+                UUID id = FirmwareGuidCodec.decode(bytes,0);
                 if (id.getMostSignificantBits() == 0 && id.getLeastSignificantBits() == 0) return;
                 if (!observations.containsKey(data.getAddress()) && observations.size() >= MAX_GUIDS) {
                     complete = false;

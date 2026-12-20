@@ -153,6 +153,8 @@ final class FirmwareTablePropagation {
             .getAddress((String)(e.containsKey("implementation_entry") ? e.get("implementation_entry") : e.get("entry")));
         Function function=p.getFunctionManager().getFunctionAt(address);
         var slots=new TreeMap<Address,Slot>();
+        var arguments=new ArrayList<Map<String,Object>>();
+        boolean argumentsBounded=false;
         var conflicts=new java.util.HashSet<Address>();
         var decompiler=new DecompInterface();
         try {
@@ -174,6 +176,21 @@ final class FirmwareTablePropagation {
                 }
                 var op=ops.next();
                 if(op.getParent()==null) continue;
+                // Like UEFIHelper, follow entry arguments to direct callees.
+                // Report proven SSA origins without rewriting callee signatures.
+                if (op.getOpcode()==PcodeOp.CALL && op.getNumInputs()>1) {
+                    var target=op.getInput(0).getAddress();
+                    var callee=p.getFunctionManager().getFunctionAt(target);
+                    if (callee==null || callee.isExternal() || callee.isThunk()) continue;
+                    for (int i=1;i<op.getNumInputs();i++) {
+                        if (arguments.size()>=16 || i>32) { argumentsBounded=true; break; }
+                        var origin=trace(p,function,op.getInput(i),0);
+                        if (origin!=null) arguments.add(JsonHelper.mapOf("call",op.getSeqnum().getTarget().toString(),
+                            "callee",target.toString(),"argument_index",i-1,"type",origin.type().getPathName(),
+                            "origin",origin.proof()));
+                    }
+                    continue;
+                }
                 Address to=destination(p,op);
                 if(to==null) continue;
                 // Terminal SSA copies of a RAM value back to its own address
@@ -220,7 +237,8 @@ final class FirmwareTablePropagation {
             "created_count",changed,"typed_count",typed,"blocked_count",blocked,"eligible_count",eligible,
             "candidate_count",slots.size()+accessors.evidence().size(),"accessor_count",accessors.evidence().size(),
             "accessor_created_count",accessors.created(),"evidence_sha256",digest,"evidence_kind","native_entry_ssa_table_pointer",
-            "runtime_verified",false,"samples",FirmwareGuidDiscovery.samples(evidence));
+            "runtime_verified",false,"samples",FirmwareGuidDiscovery.samples(evidence),
+            "entry_call_arguments",JsonHelper.mapOf("samples",arguments,"bounded",argumentsBounded,"read_only",true));
     }
     private FirmwareTablePropagation(){}
 }

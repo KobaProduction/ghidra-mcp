@@ -164,6 +164,8 @@ COPY --from=builder /opt/ghidra /opt/ghidra
 # Set environment variables
 ENV GHIDRA_HOME=/opt/ghidra
 ENV GHIDRA_MCP_PORT=8089
+# Only first analysis of imports with verified native FFS provenance.
+ENV GHIDRA_MCP_AUTO_UEFI=true
 ENV JAVA_OPTS="-Xmx4g -XX:+UseG1GC"
 
 # Create directories
@@ -206,6 +208,11 @@ RUN set -eux; \
     if grep -Eq 'REPORT SCRIPT ERROR|ERROR Abort' "$SMOKE/smoke.log"; then exit 1; fi; \
     grep -Fq 'FirmwareUtilsSmoke.java> FIRMWARE_UTILS_SMOKE_PASS' "$SMOKE/smoke.log"; \
     grep -Fq 'CompactPeSmoke.java> COMPACT_PE_SMOKE_PASS' "$SMOKE/smoke.log"
+
+# Exercise real first-analysis routing, native UUIDUtils, PEI typing and
+# readback in the shipped worker classpath. Never run the mutating helper.
+RUN --mount=type=bind,source=src/test/java/com/xebyte/headless/FirmwareAutoSmoke.java,target=/app/FirmwareAutoSmoke.java,ro \
+    /app/entrypoint.sh --firmware-auto-smoke
 
 # Require the architecture smoke test PASS marker under the same runtime UID.
 RUN /bin/sh /app/sunplus-smoke.sh

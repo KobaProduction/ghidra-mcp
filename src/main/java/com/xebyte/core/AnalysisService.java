@@ -253,26 +253,28 @@ public class AnalysisService {
             int before = program.getFunctionManager().getFunctionCount();
 
             AutoAnalysisManager mgr = AutoAnalysisManager.getAnalysisManager(program);
-            threadingStrategy.executeWrite(program, "Run Auto Analysis", () -> {
+            var firmware=threadingStrategy.executeWrite(program, "Run Auto Analysis", () -> {
                 mgr.initializeOptions();
                 mgr.reAnalyzeAll(program.getMemory().getLoadedAndInitializedAddressSet());
-                FirmwareGuidDiscovery.startAnalysis(mgr,TaskMonitor.DUMMY);
+                var result=FirmwareGuidDiscovery.startAnalysis(mgr,TaskMonitor.DUMMY);
                 // Persist the ANALYZED flag so a later /save_all_programs + .gar
                 // export does not produce an archive that re-prompts "binary
                 // has not been analyzed" when restored in the GUI.
                 ghidra.program.util.GhidraProgramUtilities.markProgramAnalyzed(program);
-                return null;
+                return result;
             });
 
             long duration = System.currentTimeMillis() - start;
             int after = program.getFunctionManager().getFunctionCount();
-            return Response.ok(JsonHelper.mapOf(
+            var result=JsonHelper.mapOf(
                 "success", true,
                 "duration_ms", duration,
                 "total_functions", after,
                 "new_functions", after - before,
                 "program", program.getName()
-            ));
+            );
+            if (firmware!=null && !firmware.isEmpty()) result.put("firmware",firmware);
+            return Response.ok(result);
         } catch (Exception e) {
             return Response.err("Analysis failed: " + e.getMessage());
         }

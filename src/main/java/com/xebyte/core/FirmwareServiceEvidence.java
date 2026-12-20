@@ -153,9 +153,7 @@ final class FirmwareServiceEvidence {
             !p.getMemory().getLoadedAndInitializedAddressSet().contains(address,address.addNoWrap(15)))return null;
         byte[] bytes=new byte[16];
         if(p.getMemory().getBytes(address,bytes)!=16)return null;
-        ByteBuffer b=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
-        long high=Integer.toUnsignedLong(b.getInt())<<32 | (long)Short.toUnsignedInt(b.getShort())<<16 | Short.toUnsignedInt(b.getShort());
-        UUID id=new UUID(high,b.order(ByteOrder.BIG_ENDIAN).getLong());
+        UUID id=FirmwareGuidCodec.decode(bytes,0);
         return id.equals(new UUID(0,0))?null:id.toString();
     }
 

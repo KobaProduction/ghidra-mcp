@@ -11,6 +11,9 @@ Complete version history for the Ghidra MCP Server project.
 
 ## Firmware analysis evidence
 
+- Run phase-aware UEFI typing, table propagation and GUID discovery on the first analysis of firmware imports in Docker. Verify the resulting PEI signature and protected code on a synthetic module during the image build.
+- Use Firmware Utils UUID decoding and catalog lookups across discovery, DEPEX, service evidence and GUID links. Report unreferenced GUIDs and forwarded table arguments as read-only observations.
+
 - Distinguish null ABI pointers from native stores to mapped address zero. Recheck all bytes of service-table pointers for conflicting writes after reopening a module.
 - Report the addressing of conflicting GUID writes using native instruction p-code, relocation entries and a read-only comparison at a shifted instruction address. Keep ambiguous writes blocked regardless of image base.
 

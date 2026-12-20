@@ -26,31 +26,29 @@ import static org.junit.Assert.*;
 import static org.junit.Assume.assumeTrue;
 
 public class FirmwareContainerInventoryTest {
+    private static GhidraMCPHeadlessServer systemScripts;
+
+    @org.junit.BeforeClass public static void initializeAnalyzerScripts() throws Exception {
+        if (!"1".equals(System.getenv("FIRMWARE_UTILS_FIXTURE"))) return;
+        initializeGhidra();
+        if (ghidra.app.script.GhidraScriptUtil.getBundleHost()==null) {
+            systemScripts=new GhidraMCPHeadlessServer();
+            systemScripts.initializeSystemAnalyzerBundles();
+        }
+    }
+
+    @org.junit.AfterClass public static void releaseAnalyzerScripts() {
+        if (systemScripts!=null) {
+            systemScripts.stop();
+            systemScripts=null;
+        }
+    }
+
     @Rule public TemporaryFolder temp = new TemporaryFolder();
     private static byte[] fixture() { return fixture(new byte[]{'M','Z',0,0,0,0,0,0,0,0,0,0,0,0,0,0}); }
     private static byte[] fixture(byte[] executable) { return fixture(executable,0x10); }
-    private static byte[] fixture(byte[] executable, int sectionType) {
-        byte[] image = new byte[4096];
-        Arrays.fill(image, (byte)0xff);
-        Arrays.fill(image, 0, 72, (byte)0);
-        ByteBuffer b = ByteBuffer.wrap(image).order(ByteOrder.LITTLE_ENDIAN);
-        // FFS2 GUID and minimal FV header with valid checksum/block map.
-        b.position(16); b.put(HexFormat.of().parseHex("78e58c8c3d8a1c4f9935896185c32dd3"));
-        b.putLong(image.length).putInt(0x4856465f).putInt(0x00000800).putShort((short)72);
-        b.putShort((short)0).putShort((short)0).put((byte)0).put((byte)2);
-        b.putInt(1).putInt(image.length).putLong(0);
-        int checksum=0; for(int i=0;i<72;i+=2) checksum+=Short.toUnsignedInt(b.getShort(i));
-        b.putShort(50,(short)-checksum);
-        // One PEIM FFS file with a TRUE/END PEI DEPEX and an executable section candidate.
-        b.position(72); b.put(HexFormat.of().parseHex("78563412341234121234123456789abc"));
-        b.putShort((short)0).put((byte)6).put((byte)0);
-        int ffsSize = 36 + executable.length;
-        b.put((byte)ffsSize).put((byte)(ffsSize >> 8)).put((byte)0).put((byte)7);
-        b.put((byte)6).put((byte)0).put((byte)0).put((byte)0x1b).put((byte)6).put((byte)8);
-        int sectionSize = executable.length + 4;
-        b.position(104); b.put((byte)sectionSize).put((byte)(sectionSize >> 8)).put((byte)0).put((byte)sectionType);
-        b.put(executable);
-        return image;
+    private static byte[] fixture(byte[] executable,int sectionType) {
+        return FirmwareAutoSmoke.fixture(executable,sectionType);
     }
 
     private static void initializeGhidra() throws Exception {
@@ -99,24 +97,7 @@ public class FirmwareContainerInventoryTest {
         return bytes;
     }
 
-    private static byte[] pe32Fixture() {
-        byte[] bytes = new byte[1024];
-        var b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
-        b.put(0,(byte)'M').put(1,(byte)'Z').putInt(0x3c,0x80);
-        b.position(0x80); b.putInt(0x4550).putShort((short)0x14c).putShort((short)1);
-        b.putInt(0).putInt(0).putInt(0).putShort((short)0xe0).putShort((short)0x102);
-        int o=b.position();
-        b.putShort(o,(short)0x10b).putInt(o+4,0x200).putInt(o+16,0x1000).putInt(o+20,0x1000);
-        b.putInt(o+24,0x2000).putInt(o+28,0x400000).putInt(o+32,0x1000).putInt(o+36,0x200);
-        b.putShort(o+40,(short)6).putShort(o+48,(short)1).putInt(o+56,0x2000).putInt(o+60,0x200);
-        b.putShort(o+68,(short)11).putInt(o+72,0x100000).putInt(o+76,0x1000);
-        b.putInt(o+80,0x100000).putInt(o+84,0x1000).putInt(o+92,16);
-        b.position(o+0xe0); b.put(new byte[]{'.','t','e','x','t',0,0,0});
-        b.putInt(1).putInt(0x1000).putInt(0x200).putInt(0x200).putInt(0).putInt(0);
-        b.putShort((short)0).putShort((short)0).putInt(0x60000020);
-        b.put(0x200,(byte)0xc3);
-        return bytes;
-    }
+    private static byte[] pe32Fixture() { return FirmwareAutoSmoke.pe32Fixture(); }
 
     private static byte[] teFixture() {
         byte[] bytes = new byte[512];
@@ -518,9 +499,9 @@ public class FirmwareContainerInventoryTest {
             var entry=p.getSymbolTable().getExternalEntryPointIterator().next();
             byte[] known=HexFormat.of().parseHex("61dfe48bca93d211aa0d00e098032b8c");
             threading.executeWrite(p,"synthetic GUID references",()->{
-                var block=p.getMemory().createInitializedBlock(".fixture_data",start,0x100,(byte)0,TaskMonitor.DUMMY,false);
+                var block=p.getMemory().createInitializedBlock(".fixture_data",start,0x10100,(byte)0,TaskMonitor.DUMMY,false);
                 block.setExecute(executable);
-                for (int offset:new int[]{0,32,64,96,128,160}) p.getMemory().setBytes(start.add(offset),known);
+                for (int offset:new int[]{0,32,64,96,128,160,0xfffd,0x100f0}) p.getMemory().setBytes(start.add(offset),known);
                 var refs=p.getReferenceManager();
                 for (int offset:new int[]{128,160}) {
                     var slot=start.add(offset);
@@ -548,6 +529,15 @@ public class FirmwareContainerInventoryTest {
             var result=JsonHelper.parseJson(service.discoverFirmwareGuids(path,false).toJson());
             assertEquals(result.toString(),2,((Number)result.get("created_count")).intValue());
             assertEquals(executable?3:2,((Number)result.get("blocked_count")).intValue());
+            var extra=(Map<?,?>)result.get("unreferenced_guids");
+            assertEquals(true,extra.get("read_only"));
+            assertEquals(false,extra.get("bounded"));
+            for (int offset:new int[]{64,0xfffd,0x100f0}) {
+                var at=start.add(offset);
+                assertEquals(extra.toString(),1,((List<?>)extra.get("samples")).stream().map(r->(Map<?,?>)r)
+                    .filter(r->at.toString().equals(r.get("address"))).count());
+                assertNull(p.getListing().getDefinedDataAt(at));
+            }
             assertEquals("EFI_GUID",p.getListing().getDefinedDataAt(start.add(128)).getDataType().getName());
             assertEquals(8,p.getListing().getDefinedDataAt(start.add(160)).getLength());
             assertEquals("protected_interior",p.getSymbolTable().getPrimarySymbol(start.add(168)).getName());
@@ -640,6 +630,55 @@ public class FirmwareContainerInventoryTest {
         b.putInt(0x200).putInt(0x2000).putInt(0x200).putInt(0x400).putInt(0).putInt(0);
         b.putShort((short)0).putShort((short)0).putInt(0xc0000040);
         return bytes;
+    }
+
+    @Test public void tableArgumentToDirectCalleeDoesNotReplaceSignature() throws Exception {
+        initializeGhidra();
+        byte[] pe=peFixture();
+        var b=ByteBuffer.wrap(pe).order(ByteOrder.LITTLE_ENDIAN);
+        b.putInt(0x188+8,0x200);
+        // DXE entry forwards its second native argument in RCX to an internal function.
+        b.position(0x200).put(HexFormat.of().parseHex("4883ec284889d1e8740000004883c428c3"));
+        b.position(0x280).put(HexFormat.of().parseHex("4889c8c3"));
+        byte[] image=fixture(pe);
+        image[90]=7; image[99]=0x13;
+        var file=temp.newFile("test-forwarded-table.fv");
+        Files.write(file.toPath(),image);
+        String sha=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(image));
+        var prepared=FirmwareContainerInventory.prepare(file,sha);
+        var row=((List<?>)prepared.inventory().get("sections")).stream().map(r->(Map<?,?>)r)
+            .filter(r->"native_executable_section_candidate".equals(r.get("kind"))).findFirst().orElseThrow();
+        var owner=new HeadlessProgramProvider();
+        assertTrue(owner.createProject(temp.getRoot().getAbsolutePath(),"test-forwarded-table"));
+        try {
+            var imported=FirmwareContainerInventory.importSection(owner,file,sha,(String)row.get("path"),(String)row.get("sha256"),prepared);
+            String path=(String)imported.get("path");
+            Program p=owner.openProgramFromProject(path);
+            var threading=new DirectThreadingStrategy();
+            var service=new AnalysisService(owner,threading,null);
+            assertEquals(true,JsonHelper.parseJson(service.runAnalysis(p.getName()).toJson()).get("success"));
+            assertEquals(true,JsonHelper.parseJson(service.applyFirmwareUefiTypes(path,false).toJson()).get("complete"));
+            var callee=p.getFunctionManager().getFunctionAt(p.getImageBase().add(0x1080));
+            assertNotNull(callee);
+            threading.executeWrite(p,"synthetic callee signature",()->{
+                var type=ghidra.program.model.data.UnsignedLongLongDataType.dataType;
+                callee.updateFunction("__fastcall",new ghidra.program.model.listing.ReturnParameterImpl(type,p),
+                    List.of(new ghidra.program.model.listing.ParameterImpl("original",type,p)),
+                    ghidra.program.model.listing.Function.FunctionUpdateType.DYNAMIC_STORAGE_FORMAL_PARAMS,false,SourceType.USER_DEFINED);
+                return null;
+            });
+            var signature=callee.getSignature().getPrototypeString();
+            var result=JsonHelper.parseJson(service.propagateFirmwareTableTypes(path,false).toJson());
+            var args=(Map<?,?>)result.get("entry_call_arguments");
+            assertEquals(result.toString(),true,args.get("read_only"));
+            var samples=(List<?>)args.get("samples");
+            assertEquals(result.toString(),1,samples.size());
+            var hit=(Map<?,?>)samples.getFirst();
+            assertEquals(callee.getEntryPoint().toString(),hit.get("callee"));
+            assertEquals(0,((Number)hit.get("argument_index")).intValue());
+            assertTrue(hit.toString(),hit.get("type").toString().contains("EFI_SYSTEM_TABLE"));
+            assertEquals(signature,callee.getSignature().getPrototypeString());
+        } finally { owner.closeProject(); }
     }
 
     @Test public void nativeSsaTablePropagationPreservesLabelsAndSurvivesReopen() throws Exception {
