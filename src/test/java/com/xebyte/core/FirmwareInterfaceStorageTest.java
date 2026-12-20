@@ -47,11 +47,23 @@ public class FirmwareInterfaceStorageTest {
         assertSame(address,FirmwareServiceEvidence.constantAddress(program,constant));
     }
 
+    @Test public void mappedImageHeaderDoesNotTurnNullArgumentsIntoPointers(){
+        when(constant.getOffset()).thenReturn(0L);
+        when(ram.getAddress(0L)).thenReturn(address);
+        when(initialized.contains(address)).thenReturn(true);
+        assertSame(address,FirmwareServiceEvidence.storeTarget(program,constant));
+        assertNull(FirmwareServiceEvidence.constantAddress(program,constant));
+        assertNull(FirmwareServiceEvidence.storageAddress(program,constant));
+    }
+
     @Test public void invalidStorageSpacesCannotSupplyAConstructedInterface(){
         when(block.isOverlay()).thenReturn(true);
+        when(initialized.contains(address)).thenReturn(true);
+        assertNull(FirmwareServiceEvidence.constantAddress(program,constant));
         assertNull(FirmwareServiceEvidence.storageAddress(program,constant));
         when(block.isOverlay()).thenReturn(false);
         when(block.isExternalBlock()).thenReturn(true);
+        assertNull(FirmwareServiceEvidence.constantAddress(program,constant));
         assertNull(FirmwareServiceEvidence.storageAddress(program,constant));
         when(block.isExternalBlock()).thenReturn(false);
         when(block.isLoaded()).thenReturn(false);

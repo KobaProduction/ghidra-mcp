@@ -484,6 +484,9 @@ public class FirmwareContainerInventoryTest {
             var blocked=((List<?>)changed.get("samples")).stream().map(r->(Map<?,?>)r)
                 .filter(r->entry.add(0x80).toString().equals(r.get("address"))).findFirst().orElseThrow();
             assertTrue(blocked.toString(),blocked.get("reason").toString().contains(entry.add(0x87).toString()));
+            var addressing=(Map<?,?>)blocked.get("write_addressing");
+            assertEquals(false,addressing.get("runtime_target_verified"));
+            assertEquals(1,((Number)((Map<?,?>)addressing.get("counts")).get("unresolved")).intValue());
             assertEquals(false,blocked.get("read_only_guid_candidate"));
         } finally { owner.closeProject(); }
     }
@@ -695,6 +698,17 @@ public class FirmwareContainerInventoryTest {
             var verified=JsonHelper.parseJson(service.propagateFirmwareTableTypes(path,true).toJson());
             assertEquals(verified.toString(),result.get("evidence_sha256"),verified.get("evidence_sha256"));
             assertEquals(true,verified.get("complete"));
+            threading.executeWrite(reopened,"late partial overwrite of table pointer",()->{
+                var src=reopened.getSymbolTable().getExternalEntryPointIterator().next();
+                reopened.getReferenceManager().addMemoryReference(src,first.add(7),
+                    ghidra.program.model.symbol.RefType.WRITE,SourceType.ANALYSIS,-1);
+                return null;
+            });
+            var stale=JsonHelper.parseJson(service.propagateFirmwareTableTypes(path,true).toJson());
+            assertEquals(stale.toString(),false,stale.get("complete"));
+            assertEquals(1,((Number)stale.get("blocked_count")).intValue());
+            assertEquals(1,((Number)stale.get("typed_count")).intValue());
+            assertEquals("EFI_SYSTEM_TABLE *",reopened.getListing().getDefinedDataAt(first).getDataType().getName());
         } finally {owner.closeProject();}
     }
     @Test public void nativeInventoryAccountsFor265SyntheticExecutableSections() throws Exception {

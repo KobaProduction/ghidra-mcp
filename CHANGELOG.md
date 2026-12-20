@@ -11,6 +11,9 @@ Complete version history for the Ghidra MCP Server project.
 
 ## Firmware analysis evidence
 
+- Distinguish null ABI pointers from native stores to mapped address zero. Recheck all bytes of service-table pointers for conflicting writes after reopening a module.
+- Report the addressing of conflicting GUID writes using native instruction p-code, relocation entries and a read-only comparison at a shifted instruction address. Keep ambiguous writes blocked regardless of image base.
+
 - Recheck already typed GUIDs and PPI descriptors for writes and control flow. Reject stale static arguments when linking saved service observations. Preserve historical records and existing markup. Report the source and destination of conflicting writes.
 - Treat an unterminated descriptor list at the top of the address space as unresolved without aborting the module scan.
 

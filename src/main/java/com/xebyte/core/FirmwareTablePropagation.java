@@ -90,7 +90,7 @@ final class FirmwareTablePropagation {
 
     private static Address destination(Program p,PcodeOp op) {
         if (op.getOpcode()==PcodeOp.STORE && op.getNumInputs()==3 && ram(p,op.getInput(0)))
-            return FirmwareServiceEvidence.constantAddress(p,op.getInput(1));
+            return FirmwareServiceEvidence.storeTarget(p,op.getInput(1));
         var out=op.getOutput();
         if ((op.getOpcode()==PcodeOp.COPY || op.getOpcode()==PcodeOp.LOAD) && out!=null &&
                 out.isAddress() && out.getSize()==p.getDefaultPointerSize() &&
@@ -112,21 +112,26 @@ final class FirmwareTablePropagation {
             if(ref.isMemoryReference() && ref.getReferenceType().isWrite() &&
                     address.equals(ref.getToAddress())) found=true;
         if(!found) return "blocked";
-        // Reject other known writes, including writes outside the entry.
-        var refs=p.getReferenceManager().getReferencesTo(address);
+        // A later reference to an interior byte invalidates the pointer even
+        // after its type was saved. Only the original full-width store is allowed.
         int checked=0;
-        while(refs.hasNext()) {
-            if(++checked>4096) return "blocked";
-            var ref=refs.next();
-            if(ref.getReferenceType().isWrite() && !ref.getFromAddress().equals(s.write())) return "blocked";
+        for (int i=0;i<n;i++) {
+            var a=address.add(i);
+            if (p.getSymbolTable().isExternalEntryPoint(a) ||
+                p.getListing().getInstructionContaining(a)!=null ||
+                p.getFunctionManager().getFunctionContaining(a)!=null) return "blocked";
+            for (var ref:p.getReferenceManager().getReferencesTo(a)) {
+                if (++checked>4096 || ref.getReferenceType().isFlow()) return "blocked";
+                if (ref.getReferenceType().isWrite() &&
+                    (i!=0 || !ref.getFromAddress().equals(s.write()))) return "blocked";
+            }
         }
         var listing=p.getListing();
         var old=listing.getDefinedDataAt(address);
         if(old!=null && old.getLength()==n && old.getDataType().isEquivalent(s.origin().type())) return "typed";
         for(int i=0;i<n;i++) {
             var a=address.add(i);
-            if(FirmwareGuidDiscovery.occupied(p,address,n,a) || listing.getInstructionContaining(a)!=null ||
-                    p.getFunctionManager().getFunctionContaining(a)!=null ||
+            if(FirmwareGuidDiscovery.occupied(p,address,n,a) ||
                     i>0 && (p.getSymbolTable().getPrimarySymbol(a)!=null ||
                     p.getReferenceManager().getReferenceCountTo(a)>0)) return "blocked";
         }

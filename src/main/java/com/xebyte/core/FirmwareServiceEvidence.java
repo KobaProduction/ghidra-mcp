@@ -81,24 +81,35 @@ final class FirmwareServiceEvidence {
      * with the address of that RAM cell. Only a pointer-sized constant or
      * transparent, same-sized COPY/CAST chain is accepted. */
     static Address constantAddress(Program p, Varnode value) {
-        return concreteAddress(p,value,true);
+        return concreteAddress(p,value,AddressUse.READABLE_POINTER);
     }
 
     static Address storageAddress(Program p,Varnode value) {
-        return concreteAddress(p,value,false);
+        return concreteAddress(p,value,AddressUse.STORAGE_POINTER);
     }
+
+    // At image base zero a native STORE can address byte zero. A null ABI
+    // argument cannot acquire a pointee merely because a header is mapped there.
+    static Address storeTarget(Program p,Varnode value) {
+        return concreteAddress(p,value,AddressUse.STORE_TARGET);
+    }
+
+    private enum AddressUse { READABLE_POINTER, STORAGE_POINTER, STORE_TARGET }
 
     /** Concrete pointer value, not a loaded value. Storage-only callers may
      * accept mapped, uninitialized data; code/GUID reads still need bytes. */
-    private static Address concreteAddress(Program p,Varnode value,boolean initialized) {
+    private static Address concreteAddress(Program p,Varnode value,AddressUse use) {
         if (value==null || value.getSize()!=p.getDefaultPointerSize()) return null;
         for (int i=0;i<8;i++) {
             if (value.isConstant()) {
                 try {
+                    if (value.getOffset()==0 && use!=AddressUse.STORE_TARGET) return null;
                     Address a=p.getAddressFactory().getDefaultAddressSpace().getAddress(value.getOffset());
-                    if(initialized)return p.getMemory().getLoadedAndInitializedAddressSet().contains(a)?a:null;
                     var block=p.getMemory().getBlock(a);
-                    return block!=null && block.isLoaded() && !block.isOverlay() && !block.isExternalBlock()?a:null;
+                    if (block==null || !block.isLoaded() || block.isOverlay() || block.isExternalBlock()) return null;
+                    if (use==AddressUse.READABLE_POINTER &&
+                        !p.getMemory().getLoadedAndInitializedAddressSet().contains(a)) return null;
+                    return a;
                 } catch (RuntimeException e) { return null; }
             }
             PcodeOp def=value.getDef();
@@ -241,7 +252,7 @@ final class FirmwareServiceEvidence {
 
     private static Address pointerValue(Data d) {
         if (d==null || !d.isDefined() || !(unwrap(d.getDataType()) instanceof Pointer)
-                || !(d.getValue() instanceof Address a)) return null;
+                || !(d.getValue() instanceof Address a) || a.getOffset()==0) return null;
         boolean found=false;
         for (var ref:d.getValueReferences()) {
             if (ref.isMemoryReference() && ref.getReferenceType().isData()) {
@@ -371,7 +382,7 @@ final class FirmwareServiceEvidence {
                     if((int)op.getInput(0).getOffset()!=tableAddress.getAddressSpace().getSpaceID()){
                         methods.clear();continue;
                     }
-                    destination=storageAddress(p,op.getInput(1));
+                    destination=storeTarget(p,op.getInput(1));
                     value=op.getInput(2);size=value.getSize();
                     if(destination==null){methods.clear();continue;}
                 }else if(op.getOutput()!=null && op.getOutput().isAddress() &&

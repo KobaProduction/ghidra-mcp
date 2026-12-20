@@ -380,6 +380,13 @@ public final class FirmwareGuidDiscovery {
             sample.put("read_only_guid_candidate", referencedBytes(p, blockedAddress));
             String reason = conflict(p, blockedAddress);
             sample.put("reason", reason != null ? reason : "control flow target");
+            var summary=FirmwareWriteEvidence.summarize(p,blockedAddress);
+            if (!summary.isEmpty()) {
+                sample.put("write_addressing",summary);
+                // Hand bounds each diagnostic sample independently of the digest.
+                if (JsonHelper.toJson(sample).getBytes(StandardCharsets.UTF_8).length>2048)
+                    sample.remove("write_addressing");
+            }
         }
         return JsonHelper.mapOf("success",true,"program",p.getName(),"path",p.getDomainFile().getPathname(),
             "verify_only",verifyOnly,"complete",eligible==0 && blocked==0,"changed",created>0,"bounded",false,
