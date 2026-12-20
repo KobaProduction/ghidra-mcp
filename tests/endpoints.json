@@ -1,7 +1,7 @@
 {
   "version": "7.0.0",
   "description": "GhidraMCP REST API Endpoint Specification",
-  "total_endpoints": 287,
+  "total_endpoints": 288,
   "categories": {
     "listing": "List program data",
     "getter": "Get specific data",
