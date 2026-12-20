@@ -211,6 +211,7 @@ def requiredGhidraJarPaths = [
     'Framework/Help/lib/Help.jar',
     'Debug/Debugger-api/lib/Debugger-api.jar',
     'Debug/Framework-TraceModeling/lib/Framework-TraceModeling.jar',
+    'Debug/ProposedUtils/lib/ProposedUtils.jar',
     'Debug/Debugger-rmi-trace/lib/Debugger-rmi-trace.jar',
 ]
 
