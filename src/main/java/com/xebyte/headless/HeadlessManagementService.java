@@ -171,13 +171,19 @@ public class HeadlessManagementService {
     public Response artifactStageCancel(
             @Param(value = "stage_id", source = ParamSource.BODY) String stageId) {
         try {
-            var result = requireArtifactStageStore().cancel(stageId);
-            preparedFirmware = null;
-            preparedExisting = null;
-            return Response.ok(result);
+            return Response.ok(requireArtifactStageStore().cancel(stageId));
         } catch (Exception e) {
             return Response.err(e.getMessage());
+        } finally {
+            clearPreparedFirmware();
         }
+    }
+
+    private void clearPreparedFirmware() {
+        var previous = preparedFirmware;
+        preparedFirmware = null;
+        preparedExisting = null;
+        if (previous != null) previous.releaseSections();
     }
 
     @McpTool(path = "/inventory_firmware_container", method = "POST",
@@ -191,8 +197,7 @@ public class HeadlessManagementService {
             return Response.err("Configured file root and staged path required");
         File file = resolveWithinRootOrLog(filePath, "/inventory_firmware_container");
         if (file == null) return Response.err(FILE_ROOT_DENY);
-        preparedFirmware = null;
-        preparedExisting = null;
+        clearPreparedFirmware();
         try {
             var prepared = FirmwareContainerInventory.prepare(file, sha256);
             preparedFirmware = prepared;
@@ -230,7 +235,9 @@ public class HeadlessManagementService {
         File file=resolveWithinRootOrLog(filePath,"/match_firmware_existing");
         if(file==null)return Response.err(FILE_ROOT_DENY);
         try {
-            var plan=FirmwareExistingBinding.prepare(programProvider,file,sha,folder,preparedFirmware);
+            var snapshot = preparedFirmware;
+            if (snapshot != null) snapshot.releaseSections();
+            var plan=FirmwareExistingBinding.prepare(programProvider,file,sha,folder,snapshot);
             preparedExisting=plan;
             return Response.ok(plan.describe());
         } catch(Exception e) {return Response.err("Existing firmware preflight failed: "+e.getMessage());}

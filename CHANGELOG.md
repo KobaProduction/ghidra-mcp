@@ -4,6 +4,18 @@ Complete version history for the Ghidra MCP Server project.
 
 ## Firmware analysis evidence
 
+- Require a Ghidra stack read of an incoming IA32 argument before refining an inferred PEI wrapper. Preserve ambiguous returns when control flow can bypass the zeroing instruction.
+- Account for up to 16 service observations per call while retaining the per-observation and program limits. Keep saved evidence intact on bounded scans and read existing v1 records unchanged.
+
+- Read database-backed GUID arguments and verified PEI notifications across isolated disassembly without clearing the listing. Reject function bodies, writes, flow targets and cross-boundary instructions.
+- Reuse the decompilation of PEI callers that combine direct service calls and wrapper calls.
+- Resolve single-hop PEI service wrappers using unchanged input parameters and direct native call sites. Preserve both call addresses in saved evidence.
+- Recover complete InstallMultipleProtocolInterfaces lists and replacement PPI descriptors. Record NotifyPpi and RegisterProtocolNotify as observers, keeping subscriptions separate from consumers.
+
+- Drain pending headless analysis inside a transaction before saving the program. Propagate wait failures to the caller.
+- Prioritize blocked GUID and table samples in bounded diagnostic output and include the reason for a GUID conflict.
+- Stage executable sections only for the current import, up to 256 MiB or one eighth of the Java heap, whichever is smaller. Release each section as it is used and expire abandoned data after five idle minutes. Recheck the staged image and selected section hashes on import. Larger sections retain the mounted import path.
+
 - Refine analysis-derived, pointer-sized EFI status returns and undefined storage backed by native references. Preserve explicit types, named interior objects, instructions and ambiguous entries.
 - Resolve static GUID arguments of verified Boot Services calls from canonical ABI evidence. Keep byte evidence distinct from a defined GUID.
 - Skip primitive byte arrays when enumerating typed pointers and GUIDs. Bound recovery at two million evidence items with the existing time limit. Report entry thunks and protected table storage explicitly.

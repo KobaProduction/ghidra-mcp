@@ -145,7 +145,7 @@ final class FirmwareTablePropagation {
                 "verify_only",verifyOnly,"complete",false,"changed",false,"reason","Native accessor proof budget reached");
 
         Address address=p.getAddressFactory().getAddressSpace((String)e.get("entry_space"))
-            .getAddress((String)e.get("entry"));
+            .getAddress((String)(e.containsKey("implementation_entry") ? e.get("implementation_entry") : e.get("entry")));
         Function function=p.getFunctionManager().getFunctionAt(address);
         var slots=new TreeMap<Address,Slot>();
         var conflicts=new java.util.HashSet<Address>();
@@ -215,7 +215,7 @@ final class FirmwareTablePropagation {
             "created_count",changed,"typed_count",typed,"blocked_count",blocked,"eligible_count",eligible,
             "candidate_count",slots.size()+accessors.evidence().size(),"accessor_count",accessors.evidence().size(),
             "accessor_created_count",accessors.created(),"evidence_sha256",digest,"evidence_kind","native_entry_ssa_table_pointer",
-            "runtime_verified",false,"samples",evidence.subList(0,Math.min(16,evidence.size())));
+            "runtime_verified",false,"samples",FirmwareGuidDiscovery.samples(evidence));
     }
     private FirmwareTablePropagation(){}
 }

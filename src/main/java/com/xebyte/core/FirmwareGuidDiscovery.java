@@ -123,14 +123,71 @@ final class FirmwareGuidDiscovery {
         if (current!=null && current.getLength()==16 &&
             GUID.equals(current.getDataType().getPathName()) &&
             current.getDataType().isEquivalent(type)) return "typed";
-        for (int i=0;i<16;i++) {
+        return conflict(p, start) == null ? "eligible" : "blocked";
+    }
+
+    // A GUID referenced as an ABI argument can coexist with stray disassembly.
+    // This is read-only byte evidence. It never authorizes clearing code or defining data.
+    static boolean referencedBytes(Program p, Address start) throws Exception {
+        return isolatedRange(p,start,16,true) && knownGuid(p,start);
+    }
+
+    static boolean knownGuid(Program p, Address start) throws Exception {
+        return database().names().containsKey(guid(p,start));
+    }
+
+    // Only for a concrete address from a verified service argument. Native
+    // p-code may supply the pointer without creating a listing reference.
+    static boolean abiGuidBytes(Program p, Address start) throws Exception {
+        return isolatedRange(p,start,16,false) && knownGuid(p,start);
+    }
+
+    static boolean isolatedRange(Program p, Address start, int size, boolean requireReference) {
+        if (size<1 || size>24) return false;
+        if (start == null || p.getLanguage().isBigEndian()) return false;
+        MemoryBlock block = p.getMemory().getBlock(start);
+        if (!eligibleBlock(p, block) || block.getEnd().subtract(start) < size-1) return false;
+        Address end = start.add(size-1);
+        boolean read = false;
+        int checked = 0;
+        for (int i=0; i<size; i++) {
             Address a=start.add(i);
-            if (occupied(p,start,16,a) || listing.getInstructionContaining(a)!=null ||
-                p.getFunctionManager().getFunctionContaining(a)!=null ||
-                p.getSymbolTable().isExternalEntryPoint(a)) return "blocked";
-            if(!safeReferences(p,a,i>0))return "blocked";
+            if (p.getFunctionManager().getFunctionContaining(a)!=null ||
+                    p.getSymbolTable().isExternalEntryPoint(a)) return false;
+            var inst=p.getListing().getInstructionContaining(a);
+            if (inst!=null && (inst.getMinAddress().compareTo(start)<0 || inst.getMaxAddress().compareTo(end)>0 ||
+                inst.getFlowOverride()!=ghidra.program.model.listing.FlowOverride.NONE ||
+                inst.isLengthOverridden() || inst.isFallThroughOverridden() ||
+                (inst.getFallFrom()!=null && inst.getFallFrom().compareTo(start)<0) ||
+                (inst.getFallThrough()!=null && inst.getFallThrough().compareTo(end)>0))) return false;
+            for (var ref : p.getReferenceManager().getReferencesTo(a)) {
+                if (++checked > 4096 || ref.getReferenceType().isFlow() || ref.getReferenceType().isWrite()) return false;
+                if (i==0 && ref.isMemoryReference() && ref.getReferenceType().isData() &&
+                    p.getListing().getInstructionAt(ref.getFromAddress())!=null &&
+                    p.getFunctionManager().getFunctionContaining(ref.getFromAddress())!=null) read=true;
+            }
         }
-        return "eligible";
+        return read || !requireReference;
+    }
+
+    private static String conflict(Program p, Address start) {
+        for (int i=0; i<16; i++) {
+            Address a = start.add(i);
+            if (occupied(p,start,16,a)) return "protected data or metadata at " + a;
+            if (p.getListing().getInstructionContaining(a)!=null ||
+                    p.getFunctionManager().getFunctionContaining(a)!=null ||
+                    p.getSymbolTable().isExternalEntryPoint(a)) return "code or entry point at " + a;
+            if (!safeReferences(p,a,i>0)) return "protected symbol or reference at " + a;
+        }
+        return null;
+    }
+
+    // The durable job journal keeps only one sample. Prioritize a blocker
+    // without changing the order or content hashed for evidence readback.
+    static List<Map<String,Object>> samples(List<Map<String,Object>> evidence) {
+        return evidence.stream()
+            .sorted(java.util.Comparator.comparing(row -> !"blocked".equals(row.get("state"))))
+            .limit(16).toList();
     }
 
     static Map<String,Object> run(Program p,boolean verifyOnly) throws Exception {
@@ -180,6 +237,7 @@ final class FirmwareGuidDiscovery {
             "bounded",true,"candidate_count",matches.size());
         int created=0,typed=0,blocked=0,eligible=0;
         List<Map<String,Object>> evidence=new ArrayList<>();
+        var blockedAddresses = new java.util.IdentityHashMap<Map<String,Object>,Address>();
         for (Match m:matches.values()) {
             String state=m.state();
             if ("eligible".equals(state) && !verifyOnly) {
@@ -197,15 +255,24 @@ final class FirmwareGuidDiscovery {
             evidence.add(JsonHelper.mapOf("address",m.address().toString(),"address_space",m.address().getAddressSpace().getName(),
                 "guid",m.guid().toString(),"database_name",m.name(),"referenced_from",m.from().toString(),
                 "reference_space",m.from().getAddressSpace().getName(),"state",state));
+            if ("blocked".equals(state)) blockedAddresses.put(evidence.get(evidence.size()-1), m.address());
         }
         String digest=sha(JsonHelper.toJson(JsonHelper.mapOf("entry_signature_sha256",entry.get("signature_sha256"),
             "database_sha256",db.digest(),"matches",evidence)).getBytes(StandardCharsets.UTF_8));
+        var samples = samples(evidence);
+        for (var sample : samples) {
+            if (!"blocked".equals(sample.get("state"))) continue;
+            Address blockedAddress = blockedAddresses.get(sample);
+            sample.put("read_only_guid_candidate", referencedBytes(p, blockedAddress));
+            String reason = conflict(p, blockedAddress);
+            sample.put("reason", reason != null ? reason : "control flow target");
+        }
         return JsonHelper.mapOf("success",true,"program",p.getName(),"path",p.getDomainFile().getPathname(),
             "verify_only",verifyOnly,"complete",eligible==0 && blocked==0,"changed",created>0,"bounded",false,
             "candidate_count",matches.size(),"typed_count",typed,"blocked_count",blocked,"eligible_count",eligible,
             "created_count",created,"evidence_sha256",digest,"database_sha256",db.digest(),
             "evidence_kind","known_guid_bytes_with_native_data_reference","resolved_calls",0,
-            "samples",evidence.subList(0,Math.min(16,evidence.size())));
+            "samples",samples);
     }
 
     private FirmwareGuidDiscovery() {}

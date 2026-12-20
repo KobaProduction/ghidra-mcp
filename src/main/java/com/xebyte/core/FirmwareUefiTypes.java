@@ -117,6 +117,9 @@ final class FirmwareUefiTypes {
             case "DXE Core" -> {phase="DXE_CORE";definition=DXE_CORE;}
             // PI traditional MM drivers (not standalone MM or MM foundation)
             // use EFI_IMAGE_ENTRY_POINT during initialization.
+            case "SMM Core" -> {phase="SMM_CORE";definition=DXE;}
+            case "SEC Core" -> throw new IllegalArgumentException(
+                "SEC startup entry: no standard C image-entry ABI established");
             case "SMM Module" -> {phase="SMM_TRADITIONAL";definition=DXE;}
             case "Combined SMM Module/DXE Driver" -> {phase="SMM_DXE_COMBINED";definition=DXE;}
             case "DXE Driver" -> {phase="DXE";definition=DXE;}
@@ -174,8 +177,38 @@ final class FirmwareUefiTypes {
         Function function=p.getFunctionManager().getFunctionAt(entry);
         require(function!=null && !function.isExternal() &&
             p.getListing().getInstructionAt(entry)!=null,"No decoded native function at verified entry");
-        require(!function.isThunk(),"Verified entry is a thunk; target ABI not verified");
+        if (function.isThunk()) {
+            require(PEIM.equals(definition) || DXE.equals(definition), "Unsupported core thunk");
+            function = directEntryTarget(p, function);
+        }
         return new Context(phase,size==4?"uefi_ia32.gdt":"uefi_x64.gdt",definition,convention,size,rva,entry,function);
+    }
+
+    // A single, unshared, direct jump preserves the image entry arguments.
+    // Never propagate an entry signature through an import or a shared helper.
+    private static Function directEntryTarget(Program p, Function thunk) {
+        Address entry = thunk.getEntryPoint();
+        var jump = p.getListing().getInstructionAt(entry);
+        var target = thunk.getThunkedFunction(false);
+        require(target != null && !target.isThunk() && !target.isExternal() &&
+            jump.getMnemonicString().equals("JMP") && jump.getFlowType().isUnConditional() &&
+            !jump.getFlowType().isComputed() && !jump.hasFallthrough() &&
+            jump.getFlows().length == 1 && jump.getFlows()[0].equals(target.getEntryPoint()) &&
+            thunk.getBody().getNumAddresses() == jump.getLength(),
+            "Entry thunk is not a single direct jump");
+        Address address = target.getEntryPoint();
+        var block = p.getMemory().getBlock(address);
+        require(block != null && block.isInitialized() && block.isExecute() &&
+            p.getListing().getInstructionAt(address) != null &&
+            !p.getSymbolTable().isExternalEntryPoint(address), "Unverified thunk destination");
+        int count = 0;
+        for (var ref : p.getReferenceManager().getReferencesTo(address)) {
+            require(ref.getFromAddress().equals(entry) && ref.getReferenceType().isJump(),
+                "Shared thunk destination; existing signature preserved");
+            count++;
+        }
+        require(count == 1, "Missing direct entry reference");
+        return target;
     }
 
     private static DataType requireType(DataTypeManager manager,String path) {
@@ -284,19 +317,116 @@ final class FirmwareUefiTypes {
             f.getReturnType().getLength()==c.pointerSize();
     }
 
+    // A frame setup such as MOV EBP,ESP reads the register, not an
+    // argument. Use the stack offset relative to function entry as
+    // recovered by Ghidra, including any pushes before the load.
+    static boolean readsIa32EntryArgument(Instruction inst) {
+        if (!"MOV".equals(inst.getMnemonicString()) || inst.getNumOperands()!=2 ||
+                inst.getRegister(0)==null || inst.getRegister(0).getBitLength()!=32 ||
+                inst.getRegister(1)!=null) return false;
+        int word=inst.getProgram().getDefaultPointerSize();
+        if (word!=4) return false;
+        for (var ref:inst.getOperandReferences(1)) {
+            if (ref instanceof ghidra.program.model.symbol.StackReference stack &&
+                    ref.getReferenceType().isRead() && !ref.getReferenceType().isWrite() &&
+                    (stack.getStackOffset()==word || stack.getStackOffset()==2*word))
+                return true;
+        }
+        return false;
+    }
+
+    // Ghidra sometimes infers unused argument registers, or EDX:EAX as
+    // an IA32 result. Only refine analysis defaults at a verified FFS entry.
+    private static boolean inferredWrapper(Function f, Context c) {
+        if (f.getSignatureSource()!=SourceType.ANALYSIS ||
+            !java.util.Arrays.stream(f.getParameters()).allMatch(a -> a.getSource()==SourceType.DEFAULT) ||
+            f.getParameterCount()>4) return false;
+        boolean x64 = DXE.equals(c.definition()) && c.pointerSize()==8 &&
+            "__fastcall".equals(f.getCallingConventionName()) && f.getParameterCount()>2;
+        boolean ia32 = PEIM.equals(c.definition()) && c.pointerSize()==4 &&
+            "__fastcall".equals(f.getCallingConventionName()) && f.getParameterCount()<=2;
+        if (!ia32 && !x64) return false;
+        var it=f.getProgram().getListing().getInstructions(f.getBody(),true);
+        boolean call=false, stackRead=false;
+        for(int i=0;it.hasNext() && i<64;i++) {
+            var inst=it.next();
+            if(inst.getFlowType().isJump() || inst.getFlowOverride()!=FlowOverride.NONE ||
+                    inst.isFallThroughOverridden()) return false;
+            if(inst.getMnemonicString().equals("RET"))
+                return !it.hasNext() && inst.getNumOperands()==0 && call && (!ia32 || stackRead);
+            if(inst.getFlowType().isCall()) {call=true; continue;}
+            for(var input:inst.getInputObjects()) {
+                if(!(input instanceof ghidra.program.model.lang.Register register)) continue;
+                String name=register.getBaseRegister().getName();
+                if (ia32 && !call && ("ECX".equals(name) || "EDX".equals(name))) return false;
+                if (x64 && ("R8".equals(name) || "R9".equals(name))) return false;
+            }
+            if (ia32 && !call && readsIa32EntryArgument(inst)) stackRead=true;
+        }
+        return false;
+    }
+
+    private static boolean inferredIa32ZeroStatus(Function f, Context c) {
+        if (!PEIM.equals(c.definition()) || c.pointerSize()!=4 || f.getParameterCount()!=0 ||
+            f.getSignatureSource()!=SourceType.ANALYSIS || f.getReturn().getSource()!=SourceType.ANALYSIS ||
+            !(f.getReturnType() instanceof AbstractIntegerDataType) || f.getReturnType().getLength()!=8)
+            return false;
+        return hasIa32ZeroEpilogue(f);
+    }
+
+    // Only the fall-through path may enter the instructions following
+    // the zeroing XOR. Reject branches to the RET or to an intervening POP.
+    private static Instruction soleFallThrough(Function f, Instruction inst) {
+        Address at=inst.getAddress();
+        var program=f.getProgram();
+        if (at.equals(f.getEntryPoint()) || program.getSymbolTable().isExternalEntryPoint(at) ||
+                inst.getFlowOverride()!=FlowOverride.NONE || inst.isFallThroughOverridden()) return null;
+        for (var ref:program.getReferenceManager().getReferencesTo(at))
+            if (ref.getReferenceType().isFlow()) return null;
+        Address prev=inst.getFallFrom();
+        if (prev==null || !f.getBody().contains(prev)) return null;
+        var source=program.getListing().getInstructionAt(prev);
+        if (source==null || !at.equals(source.getFallThrough()) ||
+                source.getFlowOverride()!=FlowOverride.NONE || source.isFallThroughOverridden())
+            return null;
+        return source;
+    }
+
+    static boolean hasIa32ZeroEpilogue(Function f) {
+        var instructions=f.getProgram().getListing().getInstructions(f.getBody(),true);
+        int returns=0;
+        while(instructions.hasNext()) {
+            var inst=instructions.next();
+            if (inst.getFlowType().isJump() && inst.getFlowType().isComputed()) return false;
+            if(!inst.getFlowType().isTerminal()) continue;
+            if(!"RET".equals(inst.getMnemonicString()) || inst.getNumOperands()!=0) return false;
+            var zero=soleFallThrough(f,inst);
+            if(zero!=null && "POP".equals(zero.getMnemonicString()) && zero.getRegister(0)!=null &&
+                !"EAX".equals(zero.getRegister(0).getBaseRegister().getName())) {
+                zero=soleFallThrough(f,zero);
+            }
+            if(zero==null || !"XOR".equals(zero.getMnemonicString()) || zero.getRegister(0)==null ||
+                !"EAX".equals(zero.getRegister(0).getName()) ||
+                !zero.getRegister(0).equals(zero.getRegister(1))) return false;
+            returns++;
+        }
+        return returns==1;
+    }
+
     private static boolean untyped(Function f,Context c) {
+        boolean wrapper=inferredWrapper(f,c);
         String existing=f.getCallingConventionName();
         String defaultConvention=f.getProgram().getCompilerSpec().getDefaultCallingConvention().getName();
         if (existing!=null && !existing.equals("unknown") && !existing.equals("default") &&
-            !existing.equals(defaultConvention) && !existing.equals(c.convention())) return false;
+            !existing.equals(defaultConvention) && !existing.equals(c.convention()) && !wrapper) return false;
         return (f.getSignatureSource()==SourceType.DEFAULT || f.getSignatureSource()==SourceType.ANALYSIS) &&
-            !f.hasCustomVariableStorage() && !f.hasVarArgs() && f.getParameterCount()<=(DXE_CORE.equals(c.definition())?1:2) &&
+            !f.hasCustomVariableStorage() && !f.hasVarArgs() && (wrapper || f.getParameterCount()<=(DXE_CORE.equals(c.definition())?1:2)) &&
             java.util.Arrays.stream(f.getParameters()).allMatch(param->
                 (param.getSource()==SourceType.DEFAULT || param.getSource()==SourceType.ANALYSIS) &&
                 param.getComment()==null && (Undefined.isUndefined(param.getDataType()) ||
                     defaultPlaceholder(param)) &&
                 param.getDataType().getLength()==c.pointerSize()) &&
-            (Undefined.isUndefined(f.getReturnType()) || f.getReturnType() instanceof VoidDataType || inferredStatus(f,c)) &&
+            (Undefined.isUndefined(f.getReturnType()) || f.getReturnType() instanceof VoidDataType || inferredStatus(f,c) || inferredIa32ZeroStatus(f,c)) &&
             (f.getReturn().getSource()==SourceType.DEFAULT || f.getReturn().getSource()==SourceType.ANALYSIS) &&
             f.getReturn().getComment()==null;
     }
@@ -311,6 +441,10 @@ final class FirmwareUefiTypes {
             "provenance_sha256",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(p.getOptions(Program.PROGRAM_INFO).getString(PROVENANCE,"").getBytes(StandardCharsets.UTF_8))),
             "prototype",c.function().getSignature().getPrototypeString());
+        if (!c.function().getEntryPoint().equals(c.entry())) {
+            evidence.put("implementation_entry", c.function().getEntryPoint().toString());
+            evidence.put("entry_transfer", "direct_jump");
+        }
         String sha=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
             .digest(JsonHelper.toJson(evidence).getBytes(StandardCharsets.UTF_8)));
         return JsonHelper.mapOf("success",true,"program",p.getName(),"path",p.getDomainFile().getPathname(),

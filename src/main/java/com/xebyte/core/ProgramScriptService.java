@@ -574,7 +574,7 @@ public class ProgramScriptService {
             throws IOException, ghidra.util.exception.CancelledException {
         final int maxAttempts = 4;
         for (int attempt = 1; attempt <= maxAttempts; attempt++) {
-            awaitAnyPendingAnalysis(program);
+            drainBeforeSave(program);
             try {
                 saveAction.run();
                 return;
@@ -634,6 +634,26 @@ public class ProgramScriptService {
     static final ThreadLocal<Boolean> IN_ANALYSIS_WAIT =
             ThreadLocal.withInitial(() -> Boolean.FALSE);
 
+    private void drainBeforeSave(Program program) throws IOException {
+        if (!ghidra.util.SystemUtilities.isInHeadlessMode()) {
+            awaitAnyPendingAnalysis(program);
+            return;
+        }
+        // In headless mode waitForAnalysis executes pending analyzers synchronously.
+        // Changes from typing or GUID discovery may have queued additional writes.
+        // Commit those writes before attempting the domain-file save.
+        int tx = program.startTransaction("Finish pending analysis before save");
+        boolean complete = false;
+        try {
+            awaitAnyPendingAnalysis(program);
+            complete = true;
+        } catch (RuntimeException e) {
+            throw new IOException("Pending headless analysis failed before save", e);
+        } finally {
+            program.endTransaction(tx, complete);
+        }
+    }
+
     private void awaitAnyPendingAnalysis(Program program) {
         if (Boolean.TRUE.equals(IN_ANALYSIS_WAIT.get())) {
             // Already waiting further up this same thread's stack. Starting
@@ -644,7 +664,8 @@ public class ProgramScriptService {
         try {
             AutoAnalysisManager.getAnalysisManager(program)
                     .waitForAnalysis(null, ghidra.util.task.TaskMonitor.DUMMY);
-        } catch (Exception e) {
+        } catch (RuntimeException e) {
+            if (ghidra.util.SystemUtilities.isInHeadlessMode()) throw e;
             // Best-effort: let the save call itself surface any real failure
             // rather than mask it with a wait-side error here.
             Msg.warn(this, "awaitAnyPendingAnalysis failed, proceeding to save anyway: " + e.getMessage());

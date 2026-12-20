@@ -12,6 +12,9 @@ import ghidra.formats.gfilesystem.GFileSystem;
 import ghidra.util.task.TimeoutTaskMonitor;
 import ghidra.util.task.TaskMonitor;
 
+import ghidra.app.util.bin.ByteArrayProvider;
+import ghidra.app.util.bin.ByteProvider;
+import ghidra.formats.gfilesystem.FSRL;
 import java.io.File;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -26,6 +29,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CompletableFuture;
+import java.lang.ref.WeakReference;
 
 /** Read-only enumeration of the pinned firmware-utils FV filesystem. The
  * upstream parser can omit unparseable FFS files; traversal success must not
@@ -56,6 +61,24 @@ final class FirmwareContainerInventory {
         Map<String,Object> run(GFileSystem fs, TaskMonitor monitor, Map<String,Object> inventory) throws Exception;
     }
 
+    // Retain detached section bytes only. Never pin a mounted FV between requests.
+    private static final long CACHE_LIMIT = 256L << 20;
+    private static final long IDLE_NANOS = TimeUnit.MINUTES.toNanos(5);
+
+    static long cacheBudget(long maxHeap) {
+        return Math.min(CACHE_LIMIT, maxHeap / 8);
+    }
+
+    private record Section(byte[] bytes, FSRL locator, String sourcePath, String moduleName) {
+        ByteProvider open() {
+            // The library loader probes the parent FS even with library loading disabled.
+            // Keep the native name and path, then attach the locator after loading.
+            return new ByteArrayProvider(bytes, locator) {
+                @Override public FSRL getFSRL() { return null; }
+            };
+        }
+    }
+
     /** One immutable native enumeration, not a live filesystem or project handle.
      * The owner retains at most one snapshot. It is never trusted instead of
      * rehashing the current source and the selected native section. */
@@ -63,10 +86,44 @@ final class FirmwareContainerInventory {
         private final File source;
         private final String sha256;
         private final Map<String,Object> inventory;
-        private Snapshot(File source, String sha256, Map<String,Object> inventory) {
+        private final Map<String,Section> sections;
+        private long lastUse = System.nanoTime();
+
+        synchronized long retainedBytes() {
+            return sections.values().stream().mapToLong(s -> s.bytes().length).sum();
+        }
+
+        synchronized void releaseSections() { sections.clear(); }
+
+        // Each section is consumed at most once. Retries take the normal native path.
+        private synchronized Section take(String path) {
+            Section section = sections.remove(path);
+            if (section != null) lastUse = System.nanoTime();
+            return section;
+        }
+
+        // A disconnected client may never cancel its upload. Do not retain an
+        // otherwise unreachable snapshot in the timer queue.
+        private static void scheduleExpiry(WeakReference<Snapshot> ref, long delay) {
+            CompletableFuture.delayedExecutor(delay, TimeUnit.NANOSECONDS).execute(() -> {
+                Snapshot snapshot = ref.get();
+                if (snapshot != null) snapshot.expireIdle(System.nanoTime());
+            });
+        }
+
+        synchronized void expireIdle(long now) {
+            if (sections.isEmpty()) return;
+            long remaining = IDLE_NANOS - (now - lastUse);
+            if (remaining <= 0) releaseSections();
+            else scheduleExpiry(new WeakReference<>(this), remaining);
+        }
+
+        private Snapshot(File source, String sha256, Map<String,Object> inventory, Map<String,Section> sections) {
+            this.sections = new LinkedHashMap<>(sections);
             this.source = source;
             this.sha256 = sha256;
             this.inventory = immutableMap(inventory);
+            if (!sections.isEmpty()) scheduleExpiry(new WeakReference<>(this), IDLE_NANOS);
         }
         Map<String,Object> inventory() { return inventory; }
         boolean matches(File file, String digest) throws java.io.IOException {
@@ -87,12 +144,32 @@ final class FirmwareContainerInventory {
 
     static Snapshot prepare(File file, String expectedSha) throws Exception {
         File canonical = file.getCanonicalFile();
-        return new Snapshot(canonical, expectedSha,
-            withInventory(canonical, expectedSha, null, (fs, monitor, inventory) -> inventory));
+        var sections = new LinkedHashMap<String,Section>();
+        var result = withInventory(canonical, expectedSha, null, (fs, monitor, inventory) -> {
+            long remaining = cacheBudget(Runtime.getRuntime().maxMemory());
+            for (Object candidate : (List<?>) inventory.get("sections")) {
+                var row = (Map<?,?>) candidate;
+                if (!"native_executable_section_candidate".equals(row.get("kind"))) continue;
+                long size = ((Number) row.get("size_bytes")).longValue();
+                if (size > remaining) continue;
+                monitor.checkCancelled();
+                String path = (String) row.get("path");
+                try (var provider = nativeSection(fs, path, monitor)) {
+                    byte[] bytes = provider.readBytes(0, size);
+                    if (bytes.length != size || provider.length() != size)
+                        throw new IllegalArgumentException("Native section length changed");
+                    sections.put(path, new Section(bytes, provider.getFSRL(), provider.getAbsolutePath(),
+                        ownerName(fs, (Map<?,?>) row.get("owner"), monitor)));
+                    remaining -= size;
+                }
+            }
+            return inventory;
+        });
+        return new Snapshot(canonical, expectedSha, result, sections);
     }
 
     static Map<String,Object> inventory(File file, String expectedSha) throws Exception {
-        return prepare(file, expectedSha).inventory();
+        return immutableMap(withInventory(file, expectedSha, null, (fs, monitor, inventory) -> inventory));
     }
 
     private static Map<String,Object> withInventory(File file, String expectedSha, Snapshot snapshot,
@@ -233,7 +310,8 @@ final class FirmwareContainerInventory {
         if (sectionPath == null || sectionPath.length() > 4096 || sectionSha == null || !sectionSha.matches("[0-9a-f]{64}"))
             throw new IllegalArgumentException("Exact section path and SHA-256 required");
         Snapshot snapshot = prepared != null && prepared.matches(file,containerSha) ? prepared : null;
-        return withInventory(file, containerSha, snapshot, (fs, monitor, inventory) -> {
+        Section cached = snapshot == null ? null : snapshot.take(sectionPath);
+        MountedOperation load = (fs, monitor, inventory) -> {
             Map<?,?> row = null;
             for (Object candidate : (List<?>) inventory.get("sections")) {
                 Map<?,?> item = (Map<?,?>) candidate;
@@ -254,10 +332,7 @@ final class FirmwareContainerInventory {
             String provenance=JsonHelper.toJson(provenanceFields);
             if (provenance.getBytes(StandardCharsets.UTF_8).length > MAX_OUTPUT)
                 throw new IllegalArgumentException("Module provenance budget exceeded");
-            GFile entry = fs.lookup(sectionPath);
-            if (entry == null || entry.isDirectory() || !sectionPath.equals(entry.getPath()))
-                throw new IllegalArgumentException("Native section no longer exists");
-            try (var provider = fs.getByteProvider(entry,monitor)) {
+            try (var provider = cached != null ? cached.open() : nativeSection(fs, sectionPath, monitor)) {
                 try (var in = provider.getInputStream(0)) {
                     if (!sectionSha.equals(hash(in,provider.length(),monitor)))
                         throw new IllegalArgumentException("Native section changed before import");
@@ -284,11 +359,14 @@ final class FirmwareContainerInventory {
                     boolean committed = false;
                     try {
                         Map<?,?> ownerMetadata=(Map<?,?>)row.get("owner");
-                        GFile ownerFile=fs.lookup((String)ownerMetadata.get("path"));
-                        String moduleName=ownerFile==null?"":fs.getFileAttributes(ownerFile,monitor)
-                            .get(ghidra.formats.gfilesystem.fileinfo.FileAttributeType.NAME_ATTR,String.class,"");
+                        String moduleName = cached == null ? ownerName(fs, ownerMetadata, monitor) : cached.moduleName();
                         if(moduleName==null || moduleName.isBlank() || moduleName.length()>256 ||
                             moduleName.chars().anyMatch(Character::isISOControl)) moduleName=(String)ownerMetadata.get("ffs_guid");
+                        if (cached != null) {
+                            program.setExecutablePath(cached.sourcePath());
+                            if (cached.locator() != null)
+                                FSRL.writeToProgramInfo(program, cached.locator().withMD5(program.getExecutableMD5()));
+                        }
                         program.setName(moduleName);
                         program.getOptions(Program.PROGRAM_INFO).setString(PROVENANCE,provenance);
                         committed = true;
@@ -307,7 +385,26 @@ final class FirmwareContainerInventory {
             DomainFile saved = project.getProjectData().getFile(path);
             if (saved == null) throw new IllegalStateException("Native saved module not found");
             return verifyImported(saved,path,sectionSha,provenance,false,snapshot != null,monitor);
-        });
+        };
+        if (cached == null) return withInventory(file, containerSha, snapshot, load);
+        var monitor = TimeoutTaskMonitor.timeoutIn(90, TimeUnit.SECONDS);
+        try {
+            verifySnapshot(snapshot, file, containerSha, monitor);
+            return load.run(null, monitor, snapshot.inventory());
+        } finally { monitor.finished(); }
+    }
+
+    private static String ownerName(GFileSystem fs, Map<?,?> owner, TaskMonitor monitor) throws Exception {
+        GFile file = fs.lookup((String) owner.get("path"));
+        return file == null ? "" : fs.getFileAttributes(file, monitor)
+            .get(ghidra.formats.gfilesystem.fileinfo.FileAttributeType.NAME_ATTR, String.class, "");
+    }
+
+    private static ByteProvider nativeSection(GFileSystem fs, String path, TaskMonitor monitor) throws Exception {
+        GFile entry = fs.lookup(path);
+        if (entry == null || entry.isDirectory() || !path.equals(entry.getPath()))
+            throw new IllegalArgumentException("Native section no longer exists");
+        return fs.getByteProvider(entry, monitor);
     }
 
     private static Map<String,Object> verifyImported(DomainFile domain, String path, String sha, String provenance,
