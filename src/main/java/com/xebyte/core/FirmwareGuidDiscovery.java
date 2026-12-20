@@ -108,16 +108,12 @@ public final class FirmwareGuidDiscovery {
 
     // Compilers copy GUIDs in chunks. A native read of the second word is
     // compatible with the object. Preserve explicit labels and analyst references.
-    private static boolean safeReferences(Program p,Address a,boolean interior) {
+    private static boolean safeInteriorReferences(Program p,Address a) {
         var symbol=p.getSymbolTable().getPrimarySymbol(a);
-        if(interior && symbol!=null && !symbol.isDynamic())return false;
-        int checked=0;
+        if(symbol!=null && !symbol.isDynamic())return false;
         for(var ref:p.getReferenceManager().getReferencesTo(a)) {
-            if(++checked>4096 || ref.getReferenceType().isWrite() || ref.getReferenceType().isFlow())return false;
-            if(!interior)continue;
             var source=ref.getSource();
-            if((source!=ghidra.program.model.symbol.SourceType.DEFAULT &&
-                source!=ghidra.program.model.symbol.SourceType.ANALYSIS) ||
+            if((source!=SourceType.DEFAULT && source!=SourceType.ANALYSIS) ||
                 !ref.isMemoryReference() || !ref.getReferenceType().isData() ||
                 p.getListing().getInstructionAt(ref.getFromAddress())==null ||
                 p.getFunctionManager().getFunctionContaining(ref.getFromAddress())==null)return false;
@@ -130,7 +126,8 @@ public final class FirmwareGuidDiscovery {
         var current=listing.getDefinedDataAt(start);
         if (current!=null && current.getLength()==16 &&
             GUID.equals(current.getDataType().getPathName()) &&
-            current.getDataType().isEquivalent(type)) return "typed";
+            current.getDataType().isEquivalent(type))
+            return staticConflict(p,start,16)==null ? "typed" : "blocked";
         return conflict(p, start) == null ? "eligible" : "blocked";
     }
 
@@ -178,14 +175,37 @@ public final class FirmwareGuidDiscovery {
         return read || !requireReference;
     }
 
+    // A type describes the layout, not whether the value stays constant.
+    // References can arrive after early typing. Check the entire object again
+    // before treating its bytes as a static argument or a relation endpoint.
+    static String staticConflict(Program p,Address start,int size) {
+        if (start==null || size<1) return "invalid storage";
+        var block=p.getMemory().getBlock(start);
+        if (!eligibleBlock(p,block) || block.getEnd().subtract(start)<size-1L)
+            return "unmapped or truncated storage at "+start;
+        int checked=0;
+        for (int i=0;i<size;i++) {
+            Address a=start.add(i);
+            if (p.getListing().getInstructionContaining(a)!=null ||
+                p.getFunctionManager().getFunctionContaining(a)!=null ||
+                p.getSymbolTable().isExternalEntryPoint(a)) return "code or entry point at "+a;
+            for (var ref:p.getReferenceManager().getReferencesTo(a)) {
+                if (++checked>4096) return "reference limit at "+a;
+                if (ref.getReferenceType().isWrite())
+                    return "write to "+a+" from "+ref.getFromAddress();
+                if (ref.getReferenceType().isFlow()) return "control flow target at "+a;
+            }
+        }
+        return null;
+    }
+
     private static String conflict(Program p, Address start) {
+        String conflict=staticConflict(p,start,16);
+        if (conflict!=null) return conflict;
         for (int i=0; i<16; i++) {
             Address a = start.add(i);
             if (occupied(p,start,16,a)) return "protected data or metadata at " + a;
-            if (p.getListing().getInstructionContaining(a)!=null ||
-                    p.getFunctionManager().getFunctionContaining(a)!=null ||
-                    p.getSymbolTable().isExternalEntryPoint(a)) return "code or entry point at " + a;
-            if (!safeReferences(p,a,i>0)) return "protected symbol or reference at " + a;
+            if (i>0 && !safeInteriorReferences(p,a)) return "protected symbol or reference at " + a;
         }
         return null;
     }

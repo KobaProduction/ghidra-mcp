@@ -61,6 +61,119 @@ public class FirmwareServiceEvidenceTest {
         } finally {builder.dispose();}
     }
 
+    @Test public void typedGuidsAndDescriptorsRequireStableStorage() throws Exception {
+        String root=temp.getRoot().getAbsolutePath();
+        var project=GhidraProject.createProject(root,"test-mutable-arguments",false);
+        project.setDeleteOnClose(false);
+        try {
+            saveFixture(project,"consumer.efi",false);
+            saveInterfaceFixture(project,"publisher.efi",true,0);
+        } finally { project.close(); }
+        project=GhidraProject.openProject(root,"test-mutable-arguments");
+        try {
+            var tx=new com.xebyte.headless.DirectThreadingStrategy();
+            for (String file:List.of("consumer.efi","publisher.efi")) {
+                var p=project.openProgram("/",file,false);
+                var before=tx.executeWrite(p,"save initial arguments",()->FirmwareServiceEvidence.analyze(p,SCOPE,false));
+                assertEquals(before.toString(),1,before.get("observation_count"));
+                String digest=(String)before.get("evidence_sha256");
+                assertEquals(1,FirmwareServiceEvidence.linkRecords(p,SCOPE,digest).size());
+                boolean descriptor=file.equals("publisher.efi");
+                var dest=p.getAddressFactory().getAddress(descriptor?"0x1048":"0x1008");
+                tx.executeWrite(p,"late write to typed argument",()->{
+                    p.getReferenceManager().addMemoryReference(p.getAddressFactory().getAddress("0x2000"),
+                        dest,ghidra.program.model.symbol.RefType.WRITE,SourceType.ANALYSIS,-1);
+                    return null;
+                });
+                var after=FirmwareServiceEvidence.analyze(p,SCOPE,true);
+                assertEquals(after.toString(),true,after.get("complete"));
+                assertEquals(file+" "+after,0,after.get("observation_count"));
+                assertThrows(IllegalStateException.class,()->FirmwareServiceEvidence.linkRecords(p,SCOPE,digest));
+                assertNotNull(p.getListing().getDefinedDataContaining(dest));
+            }
+        } finally { project.close(); }
+    }
+
+    @Test public void savedNativeDescriptorListRechecksItsTerminator() throws Exception {
+        String root=temp.getRoot().getAbsolutePath();
+        var project=GhidraProject.createProject(root,"test-descriptor-cache",false);
+        project.setDeleteOnClose(false);
+        try { saveInterfaceFixture(project,"publisher.efi",true,0); }
+        finally { project.close(); }
+        project=GhidraProject.openProject(root,"test-descriptor-cache");
+        try {
+            var p=project.openProgram("/","publisher.efi",false);
+            var tx=new com.xebyte.headless.DirectThreadingStrategy();
+            var saved=tx.executeWrite(p,"save typed call",()->FirmwareServiceEvidence.analyze(p,SCOPE,false));
+            var row=FirmwareServiceEvidence.records(p,SCOPE,(String)saved.get("evidence_sha256")).getFirst();
+            var first=p.getAddressFactory().getAddress("0x1040");
+            var second=first.add(24);
+            // Replay the v1 native-list representation of the same PPI call.
+            tx.executeWrite(p,"two descriptor fixture",()->{
+                p.getMemory().setLong(first,0x10L);
+                p.getMemory().setLong(second,0x80000010L);
+                p.getMemory().setLong(second.add(8),0x1000L);
+                var entries=new ArrayList<java.util.Map<String,Object>>();
+                for(int i=0;i<2;i++) {
+                    var item=new java.util.LinkedHashMap<>(row);
+                    item.put("descriptor_index",i);
+                    item.put("descriptor_count",2);
+                    item.put("descriptor_evidence_kind","native_abi_initialized_descriptor");
+                    var slot=first.add(24L*i);
+                    item.put("descriptor",JsonHelper.mapOf("address",slot.toString(false),
+                        "address_space",slot.getAddressSpace().getName()));
+                    entries.add(item);
+                }
+                var envelope=JsonHelper.mapOf("kind","typed_static_service_call_list",
+                    "program_identity",row.get("program_identity"),"observations",entries);
+                var map=p.getUsrPropertyManager().getStringPropertyMap("BriareusFirmwareServices.v1."+SCOPE);
+                map.add(map.getPropertyIterator().next(),JsonHelper.toJson(envelope));
+                return null;
+            });
+            String digest=FirmwareServiceEvidence.read(p,SCOPE,null).digest();
+            assertEquals(2,FirmwareServiceEvidence.linkRecords(p,SCOPE,digest).size());
+            tx.executeWrite(p,"truncate descriptor list",()->{
+                p.getMemory().setLong(second,0x10L);
+                return null;
+            });
+            assertThrows(IllegalStateException.class,()->FirmwareServiceEvidence.linkRecords(p,SCOPE,digest));
+            assertEquals(2,FirmwareServiceEvidence.read(p,SCOPE,digest).count());
+        } finally { project.close(); }
+    }
+
+    @Test public void cachedCallsCannotLinkAfterGuidStorageChanges() throws Exception {
+        String root=temp.getRoot().getAbsolutePath();
+        var project=GhidraProject.createProject(root,"test-stale-guid",false);
+        project.setDeleteOnClose(false);
+        try {
+            saveFixture(project,"consumer.efi",false);
+            saveFixture(project,"producer.efi",true);
+        } finally { project.close(); }
+        project=GhidraProject.openProject(root,"test-stale-guid");
+        try {
+            var a=project.openProgram("/","consumer.efi",false);
+            var b=project.openProgram("/","producer.efi",false);
+            var tx=new com.xebyte.headless.DirectThreadingStrategy();
+            var ca=tx.executeWrite(a,"save consumer",()->FirmwareServiceEvidence.analyze(a,SCOPE,false));
+            var pb=tx.executeWrite(b,"save producer",()->FirmwareServiceEvidence.analyze(b,SCOPE,false));
+            String ah=(String)ca.get("evidence_sha256"),bh=(String)pb.get("evidence_sha256");
+            assertEquals(1,FirmwareGuidRelations.linkServices(a,b,SCOPE,ah,bh,true).get("relation_count"));
+            tx.executeWrite(b,"late write to producer GUID",()->{
+                b.getReferenceManager().addMemoryReference(b.getAddressFactory().getAddress("0x2000"),
+                    b.getAddressFactory().getAddress("0x100f"),ghidra.program.model.symbol.RefType.WRITE,SourceType.ANALYSIS,-1);
+                return null;
+            });
+            assertThrows(IllegalStateException.class,()->FirmwareGuidRelations.linkServices(a,b,SCOPE,ah,bh,true));
+            assertEquals(0,FirmwareGuidRelations.link(a,b,SCOPE,true).get("relation_count"));
+            assertEquals(1,FirmwareServiceEvidence.read(b,SCOPE,bh).count());
+            tx.executeWrite(a,"change GUID bytes in place",()->{
+                a.getMemory().setByte(a.getAddressFactory().getAddress("0x1000"),(byte)0x55);
+                return null;
+            });
+            assertThrows(IllegalStateException.class,()->FirmwareServiceEvidence.linkRecords(a,SCOPE,ah));
+        } finally { project.close(); }
+    }
+
     @Test public void typedStaticServiceDependenciesAndNativeBindingsPersistWithoutInventedCalls() throws Exception {
         String root=temp.getRoot().getAbsolutePath();
         GhidraProject project=GhidraProject.createProject(root,"typed-services",false);

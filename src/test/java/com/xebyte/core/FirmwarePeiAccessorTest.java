@@ -32,6 +32,18 @@ public class FirmwarePeiAccessorTest {
         }finally{builder.dispose();}
     }
 
+    @Test public void descriptorWithoutTerminatorAtAddressLimitDoesNotWrap() throws Exception {
+        var builder=new ProgramBuilder("test-descriptor-limit",ProgramBuilder._X86,"windows",null);
+        try {
+            var p=builder.getProgram();
+            builder.createMemory(".data","0x1000",16);
+            builder.setBytes("0x1000","78 56 34 12 34 12 34 12 12 34 12 34 56 78 9a bc");
+            builder.createMemory(".tail","0xfffffff4",12);
+            builder.setBytes("0xfffffff4","10 00 00 00 00 10 00 00 00 00 00 00");
+            assertTrue(FirmwareServiceEvidence.nativeDescriptors(p,builder.addr("0xfffffff4")).isEmpty());
+        } finally { builder.dispose(); }
+    }
+
     @Test public void descriptorListRequiresCompleteTerminationAndRejectsKnownWrites() throws Exception {
         var builder=new ProgramBuilder("ppi-list-proof",ProgramBuilder._X86,"windows",null);
         try {

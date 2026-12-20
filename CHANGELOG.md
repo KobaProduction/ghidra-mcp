@@ -11,6 +11,9 @@ Complete version history for the Ghidra MCP Server project.
 
 ## Firmware analysis evidence
 
+- Recheck already typed GUIDs and PPI descriptors for writes and control flow. Reject stale static arguments when linking saved service observations. Preserve historical records and existing markup. Report the source and destination of conflicting writes.
+- Treat an unterminated descriptor list at the top of the address space as unresolved without aborting the module scan.
+
 - On the first analysis of verified UEFI sections, recognize referenced GUIDs in executable storage before Ghidra tries to disassemble operand targets. Use the installed GUID database and native type archive. Preserve existing instructions, data, entry points and control flow.
 
 - Require a Ghidra stack read of an incoming IA32 argument before refining an inferred PEI wrapper. Preserve ambiguous returns when control flow can bypass the zeroing instruction.

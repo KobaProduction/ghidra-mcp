@@ -59,10 +59,7 @@ final class FirmwareGuidRelations {
                 guid |= type.getName().equals("EFI_GUID");
             }
             if (guid && data.getLength() == 16) {
-                var block = program.getMemory().getBlock(data.getAddress());
-                if (block == null || !block.isInitialized() || block.isExternalBlock()
-                        || !program.getMemory().getLoadedAndInitializedAddressSet()
-                            .contains(data.getMinAddress(), data.getMaxAddress())) return;
+                if (FirmwareGuidDiscovery.staticConflict(program,data.getAddress(),16)!=null) return;
                 byte[] bytes = new byte[16];
                 if (program.getMemory().getBytes(data.getAddress(), bytes) != bytes.length) {
                     throw new IllegalStateException("Incomplete native GUID data");
@@ -366,8 +363,8 @@ final class FirmwareGuidRelations {
             throw new IllegalArgumentException("Both fresh native evidence digests required");
         Map<String,Object> sourceId=identity(source),targetId=identity(target);
         String targetPath=(String)targetId.get("path");
-        var consumers=FirmwareServiceEvidence.records(source,scope,sourceDigest);
-        var producers=FirmwareServiceEvidence.records(target,scope,targetDigest);
+        var consumers=FirmwareServiceEvidence.linkRecords(source,scope,sourceDigest);
+        var producers=FirmwareServiceEvidence.linkRecords(target,scope,targetDigest);
         // ABI compatibility of an interface is not established by equal ISA
         // or a shared GUID. This is static dependency evidence, not a call edge.
         Map<String,List<Map<String,Object>>> byGuid=new TreeMap<>();

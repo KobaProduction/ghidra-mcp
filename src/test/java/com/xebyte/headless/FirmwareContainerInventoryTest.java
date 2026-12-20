@@ -472,6 +472,19 @@ public class FirmwareContainerInventoryTest {
             }
             var verified=JsonHelper.parseJson(service.discoverFirmwareGuids(path,true).toJson());
             assertEquals(result.get("evidence_sha256"),verified.get("evidence_sha256"));
+            threading.executeWrite(reopened,"late reference inside typed GUID",()->{
+                reopened.getReferenceManager().addMemoryReference(entry,entry.add(0x87),
+                    ghidra.program.model.symbol.RefType.WRITE,SourceType.ANALYSIS,-1);
+                return null;
+            });
+            var changed=JsonHelper.parseJson(service.discoverFirmwareGuids(path,true).toJson());
+            assertEquals(changed.toString(),1,((Number)changed.get("typed_count")).intValue());
+            assertNotEquals(verified.get("evidence_sha256"),changed.get("evidence_sha256"));
+            assertEquals("EFI_GUID",reopened.getListing().getDefinedDataAt(entry.add(0x80)).getDataType().getName());
+            var blocked=((List<?>)changed.get("samples")).stream().map(r->(Map<?,?>)r)
+                .filter(r->entry.add(0x80).toString().equals(r.get("address"))).findFirst().orElseThrow();
+            assertTrue(blocked.toString(),blocked.get("reason").toString().contains(entry.add(0x87).toString()));
+            assertEquals(false,blocked.get("read_only_guid_candidate"));
         } finally { owner.closeProject(); }
     }
 

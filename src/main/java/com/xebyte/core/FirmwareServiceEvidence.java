@@ -133,7 +133,7 @@ final class FirmwareServiceEvidence {
 
     private static String guid(Program p, Address address) throws Exception {
         Data data=definedAt(p,address,"EFI_GUID");
-        if(data==null || data.getLength()!=16) return null;
+        if(data==null || data.getLength()!=16 || !staticData(p,address,16)) return null;
         return guidBytes(p,address);
     }
 
@@ -152,26 +152,7 @@ final class FirmwareServiceEvidence {
      * or replacement of user/analysis listing units. Reject known writes and
      * any decoded code or entry/flow target in the relevant range. */
     private static boolean staticData(Program p,Address start,int size) {
-        try {
-            var block=p.getMemory().getBlock(start);
-            if(block==null || !block.isInitialized() || !block.isLoaded() || block.isOverlay() ||
-                block.isExternalBlock() || !block.contains(start.addNoWrap(size-1)) ||
-                !start.getAddressSpace().equals(p.getAddressFactory().getDefaultAddressSpace()))return false;
-            int checked=0;
-            for(int i=0;i<size;i++){
-                var a=start.addNoWrap(i);
-                if(p.getListing().getInstructionContaining(a)!=null ||
-                    p.getFunctionManager().getFunctionContaining(a)!=null ||
-                    p.getSymbolTable().isExternalEntryPoint(a))return false;
-                var refs=p.getReferenceManager().getReferencesTo(a);
-                while(refs.hasNext()){
-                    if(++checked>4096)return false;
-                    var r=refs.next();
-                    if(r.getReferenceType().isWrite() || r.getReferenceType().isFlow())return false;
-                }
-            }
-            return true;
-        }catch(Exception e){return false;}
+        return FirmwareGuidDiscovery.staticConflict(p,start,size)==null;
     }
 
     private static long scalarAt(Program p,Address address,int size) throws Exception {
@@ -213,7 +194,9 @@ final class FirmwareServiceEvidence {
         if((n!=4 && n!=8) || p.getLanguage().isBigEndian())return List.of();
         var rows=new ArrayList<StaticDescriptor>();
         for(int i=0;i<MAX_DESCRIPTORS;i++){
-            Address descriptor=address.addNoWrap((long)i*3*n);
+            Address descriptor;
+            try { descriptor=address.addNoWrap((long)i*3*n); }
+            catch (ghidra.program.model.address.AddressOverflowException truncated) { return List.of(); }
             boolean overlap=!staticData(p,descriptor,3*n);
             if (overlap && (!notify || i!=0 ||
                     !FirmwareGuidDiscovery.isolatedRange(p,descriptor,3*n,true))) return List.of();
@@ -273,11 +256,11 @@ final class FirmwareServiceEvidence {
      * runtime-built descriptors remain unresolved rather than guessed. */
     private static Address descriptorGuid(Program p,Address address) {
         Data d=definedAt(p,address,"EFI_PEI_PPI_DESCRIPTOR");
-        if (d==null) return null;
+        if (d==null || d.getLength()!=3*p.getDefaultPointerSize() || !staticData(p,address,d.getLength())) return null;
         Data flags=field(d,"Flags");
         if (flags==null || !(flags.getValue() instanceof Scalar scalar)) return null;
         long value=scalar.getUnsignedValue();
-        if ((value & 0x80000070L)!=0x80000010L) return null;
+        if ((value & ~1L)!=0x80000010L) return null;
         return pointerValue(field(d,"Guid"));
     }
 
@@ -1203,6 +1186,56 @@ final class FirmwareServiceEvidence {
                 if(!"typed_static_service_call".equals(decoded.get("kind")) || !identity.equals(decoded.get("program_identity")))
                     throw new IllegalStateException("Static service evidence identity changed");
                 rows.add(decoded);
+            }
+        }
+        return rows;
+    }
+    private static Address recordedAddress(Program p,Object encoded) {
+        var space=p.getAddressFactory().getDefaultAddressSpace();
+        if (!(encoded instanceof Map<?,?> m) || !space.getName().equals(m.get("address_space")) ||
+            !(m.get("address") instanceof String hex) || !hex.matches("[0-9a-fA-F]{1,16}"))
+            throw new IllegalStateException("Invalid saved firmware address");
+        return space.getAddress(Long.parseUnsignedLong(hex,16));
+    }
+
+    // The digest covers the saved rows, not their current listing.
+    // Keep historical reads available, but require fresh arguments for linking.
+    static List<Map<String,Object>> linkRecords(Program p,String scope,String digest) throws Exception {
+        var rows=records(p,scope,digest);
+        record ListKey(Address first,boolean notifyPpi,boolean replace) {}
+        var lists=new java.util.HashMap<ListKey,List<StaticDescriptor>>();
+        for (var row:rows) {
+            var at=recordedAddress(p,row.get("guid_address"));
+            String current;
+            if ("native_defined_efi_guid".equals(row.get("guid_evidence_kind"))) {
+                current=guid(p,at);
+            } else {
+                current=staticData(p,at,16) || FirmwareGuidDiscovery.abiGuidBytes(p,at) ? guidBytes(p,at) : null;
+            }
+            if (current==null || !current.equals(row.get("guid")))
+                throw new IllegalStateException("Stale service GUID at "+at+"; refresh service evidence");
+            if (row.containsKey("descriptor")) {
+                var descriptor=recordedAddress(p,row.get("descriptor"));
+                if ("native_defined_descriptor".equals(row.get("descriptor_evidence_kind"))) {
+                    if (!at.equals(descriptorGuid(p,descriptor)))
+                        throw new IllegalStateException("Stale typed PPI descriptor at "+descriptor);
+                } else {
+                    // Revalidate the whole list once. A changed terminator
+                    // can invalidate an otherwise unchanged first descriptor.
+                    var key=new ListKey(recordedAddress(p,row.get("argument")),
+                        "EFI_PEI_NOTIFY_PPI".equals(row.get("service")),
+                        "EFI_PEI_REINSTALL_PPI".equals(row.get("service")));
+                    var list=lists.get(key);
+                    if (list==null) {
+                        list=descriptors(p,key.first(),key.notifyPpi(),key.replace());
+                        lists.put(key,list);
+                    }
+                    if (!(row.get("descriptor_count") instanceof Number count) || count.intValue()!=list.size() ||
+                        !(row.get("descriptor_index") instanceof Number index) || index.intValue()<0 ||
+                        index.intValue()>=list.size() || !descriptor.equals(list.get(index.intValue()).address()) ||
+                        !at.equals(list.get(index.intValue()).guid()))
+                        throw new IllegalStateException("Stale PPI descriptor at "+descriptor);
+                }
             }
         }
         return rows;
