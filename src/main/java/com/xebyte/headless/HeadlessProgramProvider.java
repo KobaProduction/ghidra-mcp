@@ -1545,7 +1545,7 @@ public class HeadlessProgramProvider implements ProgramProvider {
                 analysisManager.reAnalyzeAll(addresses);
                 
                 // Wait for analysis to complete
-                analysisManager.startAnalysis(monitor);
+                com.xebyte.core.FirmwareGuidDiscovery.startAnalysis(analysisManager,monitor);
                 
                 success = true;
             } finally {

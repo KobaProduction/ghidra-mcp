@@ -11,6 +11,8 @@ Complete version history for the Ghidra MCP Server project.
 
 ## Firmware analysis evidence
 
+- On the first analysis of verified UEFI sections, recognize referenced GUIDs in executable storage before Ghidra tries to disassemble operand targets. Use the installed GUID database and native type archive. Preserve existing instructions, data, entry points and control flow.
+
 - Require a Ghidra stack read of an incoming IA32 argument before refining an inferred PEI wrapper. Preserve ambiguous returns when control flow can bypass the zeroing instruction.
 - Account for up to 16 service observations per call while retaining the per-observation and program limits. Keep saved evidence intact on bounded scans and read existing v1 records unchanged.
 

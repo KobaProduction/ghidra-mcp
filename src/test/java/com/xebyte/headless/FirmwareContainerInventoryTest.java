@@ -411,6 +411,70 @@ public class FirmwareContainerInventoryTest {
     @Test public void ambiguousCombinedPhaseIsNotTyped() throws Exception {verifyTyping(peFixture(),0x10,8,false);}
     @Test public void referencedGuidDiscoveryPreservesConflictingAndUnreferencedData() throws Exception {verifyReferencedGuids(false);}
     @Test public void referencedGuidDiscoveryHandlesEmbeddedDataWithoutClaimingFlowTargets() throws Exception {verifyReferencedGuids(true);}
+    @Test public void initialAnalysisProtectsReferencedGuidBeforeSpeculativeDisassembly() throws Exception {
+        initializeGhidra();
+        byte[] pe=pe32Fixture();
+        var b=ByteBuffer.wrap(pe).order(ByteOrder.LITTLE_ENDIAN);
+        b.putInt(0x178+8,0x200); // executable section virtual size
+        // Two unrelated database entries begin with valid short instruction sequences.
+        byte[] first=HexFormat.of().parseHex("98cb087abce9c341be19b302f3f1f523");
+        byte[] second=HexFormat.of().parseHex("90c3098e301b5e41af5cd42ab0160f8c");
+        b.position(0x200);
+        for(int offset:new int[]{0x80,0xa0,0xc0,0x100})
+            b.put((byte)0x68).putInt(0x401000+offset).put((byte)0x58);
+        b.put((byte)0xe8).putInt(0x2c0-b.position()-4).put((byte)0xc3); // real call target
+        b.position(0x280).put(first);
+        b.position(0x2a0).put(second);
+        b.position(0x2c0).put(second);
+        b.position(0x2e0).put(first); // no reference
+        b.position(0x300).put(first); // user-defined data
+        byte[] image=fixture(pe);
+        File file=temp.newFile("test-guid-order.fv");
+        Files.write(file.toPath(),image);
+        String sha=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(image));
+        var snapshot=FirmwareContainerInventory.prepare(file,sha);
+        var row=((List<?>)snapshot.inventory().get("sections")).stream().map(r->(Map<?,?>)r)
+            .filter(r->"native_executable_section_candidate".equals(r.get("kind"))).findFirst().orElseThrow();
+        var owner=new HeadlessProgramProvider();
+        assertTrue(owner.createProject(temp.getRoot().getAbsolutePath(),"test-guid-order"));
+        try {
+            var imported=FirmwareContainerInventory.importSection(owner,file,sha,(String)row.get("path"),(String)row.get("sha256"),snapshot);
+            String path=(String)imported.get("path");
+            Program p=owner.openProgramFromProject(path);
+            var threading=new DirectThreadingStrategy();
+            var service=new AnalysisService(owner,threading,null);
+            var entry=p.getImageBase().add(0x1000);
+            threading.executeWrite(p,"protect existing data",()->{
+                var addr=entry.add(0x100);
+                p.getListing().createData(addr,ghidra.program.model.data.DWordDataType.dataType);
+                p.getSymbolTable().createLabel(addr,"user_value",SourceType.USER_DEFINED);
+                return null;
+            });
+            var analysis=JsonHelper.parseJson(service.runAnalysis(p.getName()).toJson());
+            assertEquals(analysis.toString(),true,analysis.get("success"));
+            var applied=JsonHelper.parseJson(service.applyFirmwareUefiTypes(path,false).toJson());
+            assertEquals(applied.toString(),true,applied.get("complete"));
+            var result=JsonHelper.parseJson(service.discoverFirmwareGuids(path,false).toJson());
+            assertEquals(result.toString(),2,((Number)result.get("typed_count")).intValue());
+            assertEquals(0,((Number)result.get("created_count")).intValue());
+            assertNotNull(p.getListing().getInstructionAt(entry.add(0xc0)));
+            assertNotNull(p.getFunctionManager().getFunctionAt(entry.add(0xc0)));
+            assertEquals(4,p.getListing().getDefinedDataAt(entry.add(0x100)).getLength());
+            assertEquals("user_value",p.getSymbolTable().getPrimarySymbol(entry.add(0x100)).getName());
+            assertNull(p.getListing().getDefinedDataAt(entry.add(0xe0)));
+            p.getDomainFile().save(TaskMonitor.DUMMY);
+            assertTrue(owner.closeProgram(p));
+            var reopened=owner.openProgramFromProject(path);
+            for(int offset:new int[]{0x80,0xa0}) {
+                var data=reopened.getListing().getDefinedDataAt(entry.add(offset));
+                assertEquals("EFI_GUID",data.getDataType().getName());
+                assertArrayEquals(offset==0x80?first:second,data.getBytes());
+            }
+            var verified=JsonHelper.parseJson(service.discoverFirmwareGuids(path,true).toJson());
+            assertEquals(result.get("evidence_sha256"),verified.get("evidence_sha256"));
+        } finally { owner.closeProject(); }
+    }
+
     private void verifyReferencedGuids(boolean executable) throws Exception {
         initializeGhidra();
         byte[] image=fixture(peFixture());

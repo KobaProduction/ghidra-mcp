@@ -240,15 +240,43 @@ final class FirmwareUefiTypes {
             def.getArguments().length==arity && !def.hasVarArgs(),"Invalid native service definition "+name);
     }
 
-    private static FunctionDefinition validateTypes(Program p,Context c) {
-        int n=c.pointerSize();
-        var m=p.getDataTypeManager();
-        require(m.getDataOrganization().getPointerSize()==n,"Native datatype pointer size mismatch");
+    static boolean hasProvenance(Program p) {
+        return p.getOptions(Program.PROGRAM_INFO).getString(PROVENANCE,null)!=null;
+    }
+
+    private static DataType validateGuid(DataTypeManager m) {
         var guid=structure(m,GUID,16);
         field(guid,"Data1",0,4);
         field(guid,"Data2",4,2);
         field(guid,"Data3",6,2);
         field(guid,"Data4",8,8);
+        return requireType(m,GUID);
+    }
+
+    // At reference-analysis time the entry is decoded but signature propagation
+    // is still pending. Import only the archive's GUID type, never the entry ABI.
+    static DataType initialGuidType(Program p) throws Exception {
+        Context c;
+        try { c=context(p); }
+        catch (IllegalArgumentException unsupported) { return null; }
+        var m=p.getDataTypeManager();
+        generic.jar.ResourceFile file;
+        try { file=Application.getModuleDataFile("ghidra-firmware-utils",c.archive()); }
+        catch (java.io.FileNotFoundException unavailable) { return null; }
+        try (var archive=FileDataTypeManager.openFileArchive(file,false)) {
+            var nativeType=validateGuid(archive);
+            var existing=m.getDataType(GUID);
+            if (existing!=null) return existing.isEquivalent(nativeType) ? existing : null;
+            m.resolve(nativeType,DataTypeConflictHandler.KEEP_HANDLER);
+            return validateGuid(m);
+        }
+    }
+
+    private static FunctionDefinition validateTypes(Program p,Context c) {
+        int n=c.pointerSize();
+        var m=p.getDataTypeManager();
+        require(m.getDataOrganization().getPointerSize()==n,"Native datatype pointer size mismatch");
+        validateGuid(m);
         if (PEIM.equals(c.definition()) || PEI_CORE.equals(c.definition())) {
             var desc=structure(m,PPI,3*n);
             field(desc,"Flags",0,n);

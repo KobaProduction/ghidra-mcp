@@ -490,7 +490,7 @@ public class ProgramScriptService {
                 if (force) {
                     mgr.reAnalyzeAll(null);
                 }
-                mgr.startAnalysis(ghidra.util.task.TaskMonitor.DUMMY);
+                FirmwareGuidDiscovery.startAnalysis(mgr,ghidra.util.task.TaskMonitor.DUMMY);
                 // Through the guarded helper, never mgr.waitForAnalysis
                 // directly -- see awaitAnyPendingAnalysis. An unguarded call
                 // here is one of the two paths that wedged all three HTTP

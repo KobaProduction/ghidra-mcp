@@ -1,12 +1,20 @@
 package com.xebyte.core;
 
+import ghidra.app.plugin.core.analysis.AutoAnalysisManager;
+import ghidra.app.services.AbstractAnalyzer;
+import ghidra.app.services.AnalysisPriority;
+import ghidra.app.services.AnalyzerType;
+import ghidra.app.util.importer.MessageLog;
 import ghidra.framework.Application;
+import ghidra.program.model.address.AddressSetView;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.data.DataType;
 import ghidra.program.model.data.DataUtilities;
 import ghidra.program.model.data.Undefined;
 import ghidra.program.model.listing.Program;
 import ghidra.program.model.mem.MemoryBlock;
+import ghidra.program.model.symbol.SourceType;
+import ghidra.util.task.TaskMonitor;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -26,7 +34,7 @@ import java.util.concurrent.TimeUnit;
  * Only refine undefined storage. Never rename symbols or infer calls.
  * Caller owns the transaction; an insertion/readback error rolls back all edits.
  */
-final class FirmwareGuidDiscovery {
+public final class FirmwareGuidDiscovery {
     private static final String GUID = "/UefiBaseType.h/EFI_GUID";
     private static final int MAX_DESTINATIONS=65_536, MAX_REFERENCES=250_000, MAX_MATCHES=2048;
     private static final int MAX_DATABASE_BYTES=2*1024*1024;
@@ -190,14 +198,12 @@ final class FirmwareGuidDiscovery {
             .limit(16).toList();
     }
 
-    static Map<String,Object> run(Program p,boolean verifyOnly) throws Exception {
-        var entry=FirmwareUefiTypes.run(p,true);
-        if (entry.get("complete")!=Boolean.TRUE)
-            return JsonHelper.mapOf("success",true,"path",p.getDomainFile().getPathname(),"program",p.getName(),
-                "verify_only",verifyOnly,"complete",false,"changed",false,"reason","Verified UEFI entry types required");
-        DataType type=p.getDataTypeManager().getDataType(GUID);
-        if (type==null || type.getLength()!=16) throw new IllegalStateException("Verified EFI_GUID type unavailable");
-        var db=database();
+    private record Scan(TreeMap<Address,Match> matches, boolean bounded) {}
+
+    // Before the archive type is available, consider only untouched executable
+    // storage. The normal discovery stage also verifies previously typed GUIDs.
+    private static Scan scan(Program p, DataType type, Database db, TaskMonitor monitor) throws Exception {
+        boolean early=type==null;
         var matches=new TreeMap<Address,Match>();
         var memory=p.getMemory();
         var refs=p.getReferenceManager();
@@ -206,10 +212,12 @@ final class FirmwareGuidDiscovery {
         boolean bounded=false;
         var it=refs.getReferenceDestinationIterator(memory.getLoadedAndInitializedAddressSet(),true);
         while(it.hasNext()) {
+            monitor.checkCancelled();
             if (++destinations>MAX_DESTINATIONS || System.nanoTime()-deadline>=0) {bounded=true;break;}
             Address a=it.next();
             MemoryBlock block=memory.getBlock(a);
             if (!eligibleBlock(p,block) || block.getEnd().subtract(a)<15) continue;
+            if (early && !block.isExecute()) continue;
             UUID id=guid(p,a);
             String name=db.names().get(id);
             if (name==null || id.equals(new UUID(0,0))) continue;
@@ -229,8 +237,94 @@ final class FirmwareGuidDiscovery {
             if (bounded) break;
             if (from==null) continue;
             if (matches.size()>=MAX_MATCHES) {bounded=true;break;}
-            matches.put(a,new Match(a,id,name,from,flowTarget?"blocked":state(p,a,type)));
+            if (early) {
+                if (!flowTarget && conflict(p,a)==null && EarlyGuids.untouched(p,a))
+                    matches.put(a,new Match(a,id,name,from,"eligible"));
+            } else {
+                matches.put(a,new Match(a,id,name,from,flowTarget?"blocked":state(p,a,type)));
+            }
         }
+        return new Scan(matches,bounded);
+    }
+
+    // ScalarOperandAnalyzer emits references two priority steps before
+    // OperandReferenceAnalyzer speculatively disassembles their destinations.
+    // Schedule once per initial firmware analysis, never as a global analyzer.
+    private static final class EarlyGuids extends AbstractAnalyzer {
+        private volatile Exception failure;
+
+        EarlyGuids() {
+            super("Referenced firmware GUIDs","Protect known data before operand disassembly",
+                AnalyzerType.BYTE_ANALYZER);
+            setPriority(AnalysisPriority.REFERENCE_ANALYSIS.before());
+        }
+
+        @Override public boolean added(Program p, AddressSetView set, TaskMonitor monitor, MessageLog log) {
+            try {
+                Database db;
+                try { db=database(); }
+                catch (java.io.IOException | IllegalStateException unavailable) {
+                    log.appendMsg(getName(),"Skipping early GUID typing: "+unavailable.getMessage());
+                    return false;
+                }
+                var plan=scan(p,null,db,monitor);
+                if (plan.bounded() || plan.matches().isEmpty()) return true;
+                monitor.checkCancelled();
+                var type=FirmwareUefiTypes.initialGuidType(p);
+                if (type==null) return true;
+                for (var m:plan.matches().values()) {
+                    monitor.checkCancelled();
+                    if (!"eligible".equals(state(p,m.address(),type)) || !untouched(p,m.address())) continue;
+                    define(p,m.address(),type);
+                    if (!"typed".equals(state(p,m.address(),type)) || !m.guid().equals(guid(p,m.address())))
+                        throw new IllegalStateException("Early GUID readback failed");
+                }
+                return true;
+            } catch (Exception ex) {
+                failure=ex;
+                return false;
+            }
+        }
+
+        private static boolean untouched(Program p,Address start) {
+            var listing=p.getListing();
+            for (int i=0;i<16;i++) {
+                var a=start.add(i);
+                if (listing.getDefinedDataContaining(a)!=null) return false;
+                for (var s:p.getSymbolTable().getSymbols(a)) if (!s.isDynamic()) return false;
+                for (var kind:ghidra.program.model.listing.CommentType.values())
+                    if (listing.getComment(kind,a)!=null) return false;
+                for (var ref:p.getReferenceManager().getReferencesTo(a))
+                    if (ref.getSource()!=SourceType.ANALYSIS && ref.getSource()!=SourceType.DEFAULT) return false;
+            }
+            return true;
+        }
+    }
+
+    public static void startAnalysis(AutoAnalysisManager manager,TaskMonitor monitor) {
+        var p=manager.getProgram();
+        EarlyGuids early=null;
+        if (FirmwareUefiTypes.hasProvenance(p) && !ghidra.program.util.GhidraProgramUtilities.isAnalyzed(p)) {
+            early=new EarlyGuids();
+            manager.scheduleOneTimeAnalysis(early,p.getMemory().getLoadedAndInitializedAddressSet());
+        }
+        manager.startAnalysis(monitor);
+        // Ghidra consumes analyzer errors. Propagate failures to the owning transaction.
+        if (early!=null && early.failure!=null)
+            throw new IllegalStateException("Initial firmware GUID analysis failed",early.failure);
+    }
+
+    static Map<String,Object> run(Program p,boolean verifyOnly) throws Exception {
+        var entry=FirmwareUefiTypes.run(p,true);
+        if (entry.get("complete")!=Boolean.TRUE)
+            return JsonHelper.mapOf("success",true,"path",p.getDomainFile().getPathname(),"program",p.getName(),
+                "verify_only",verifyOnly,"complete",false,"changed",false,"reason","Verified UEFI entry types required");
+        DataType type=p.getDataTypeManager().getDataType(GUID);
+        if (type==null || type.getLength()!=16) throw new IllegalStateException("Verified EFI_GUID type unavailable");
+        var db=database();
+        var plan=scan(p,type,db,TaskMonitor.DUMMY);
+        var matches=plan.matches();
+        boolean bounded=plan.bounded();
         // Never mutate based on a truncated candidate plan.
         if (bounded) return JsonHelper.mapOf("success",true,"program",p.getName(),"path",p.getDomainFile().getPathname(),
             "verify_only",verifyOnly,"complete",false,"changed",false,"reason","Native GUID discovery budget reached",
