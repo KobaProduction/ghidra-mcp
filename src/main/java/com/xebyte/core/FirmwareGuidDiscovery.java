@@ -30,6 +30,7 @@ final class FirmwareGuidDiscovery {
     private static final int MAX_DATABASE_BYTES=2*1024*1024;
     private record Match(Address address, UUID guid, String name, Address from, String state) {}
     private record Database(Map<UUID,String> names,String digest) {}
+    private static volatile Database cached;
 
     private static Database database() throws Exception {
         var file=Application.getModuleDataFile("ghidra-firmware-utils","guids.csv").getFile(true);
@@ -39,6 +40,9 @@ final class FirmwareGuidDiscovery {
         }
         if (bytes.length==0 || bytes.length>MAX_DATABASE_BYTES)
             throw new IllegalStateException("Native GUID database outside bounds");
+        String digest=sha(bytes);
+        Database previous=cached;
+        if (previous!=null && previous.digest().equals(digest)) return previous;
         var names=new HashMap<UUID,String>();
         for (String line:new String(bytes,StandardCharsets.UTF_8).split("\\R")) {
             int comma=line.indexOf(',');
@@ -50,7 +54,9 @@ final class FirmwareGuidDiscovery {
             String old=names.putIfAbsent(id,name);
             if (old!=null && !old.equals(name)) throw new IllegalStateException("Ambiguous native GUID database");
         }
-        return new Database(names,sha(bytes));
+        Database loaded=new Database(Map.copyOf(names),digest);
+        cached=loaded;
+        return loaded;
     }
 
     private static String sha(byte[] bytes) throws Exception {

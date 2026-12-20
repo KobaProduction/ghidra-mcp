@@ -1090,6 +1090,13 @@
       "description": "Disassemble function"
     },
     {
+      "path": "/verify_firmware_evidence",
+      "method": "GET",
+      "category": "analysis",
+      "params": ["program"],
+      "description": "Read back UEFI entry, GUID and table evidence on one saved open program."
+    },
+    {
       "path": "/discover_firmware_guids",
       "method": "POST",
       "category": "analysis",

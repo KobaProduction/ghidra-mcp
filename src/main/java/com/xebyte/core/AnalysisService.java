@@ -486,6 +486,35 @@ public class AnalysisService {
         }
     }
 
+    @McpTool(path = "/verify_firmware_evidence", method = "GET",
+            description = "Read back UEFI entry, GUID and table evidence on one saved open program.",
+            category = "analysis")
+    public Response verifyFirmwareEvidence(
+            @Param(value = "program", description = "Exact open project program path") String path) {
+        try {
+            Program p = exactOpenProgram(path);
+            return Response.ok(threadingStrategy.executeRead(() -> readFirmwareEvidence(p)));
+        } catch (Exception e) {
+            return Response.err("Firmware readback failed: " + e.getMessage());
+        }
+    }
+
+    private static java.util.Map<String, Object> readFirmwareEvidence(Program p) throws Exception {
+        var analysis = AutoAnalysisManager.getAnalysisManager(p);
+        if (analysis.isAnalyzing()) throw new IllegalStateException("Native auto-analysis is still active");
+        long version = p.getModificationNumber();
+        // Join both read-only tasks before releasing the program, including on failure.
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var tables = pool.submit(() -> FirmwareTablePropagation.run(p, true));
+            var guids = pool.submit(() -> FirmwareGuidDiscovery.run(p, true));
+            var typing = FirmwareUefiTypes.run(p, true);
+            var result = JsonHelper.mapOf("typing", typing, "tables", tables.get(), "guids", guids.get());
+            if (analysis.isAnalyzing() || version != p.getModificationNumber())
+                throw new IllegalStateException("Program changed during firmware readback");
+            return result;
+        }
+    }
+
     @McpTool(path = "/discover_firmware_guids", method = "POST",
             description = "Discover known GUID bytes at native data-reference destinations using verified UEFI types. Preserves existing data and instructions; no call inference.",
             category = "analysis")

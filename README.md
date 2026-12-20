@@ -893,6 +893,7 @@ Available on the standalone headless server (`GhidraMCPHeadlessServer`).
 - `set_semantic_relation` - Create or update one manual semantic annotation between exact open programs
 - `suggest_field_names` - Suggest field names
 - `validate_firmware_relations` - Revalidate saved candidate or service dependency relations against two exact idle native programs without mutation
+- `verify_firmware_evidence` - Read back UEFI entry, GUID and table evidence on one saved open program
 
 ### Cross-Binary Documentation & Archive
 

@@ -2,7 +2,11 @@
 
 Complete version history for the Ghidra MCP Server project.
 
-## Bulk decompilation (local candidate)
+## Briareus worker pool and firmware readback
+
+- Start ten isolated Briareus workers. Read back UEFI signatures, GUIDs and table evidence concurrently under one request. Reuse the parsed GUID database while its content digest matches.
+
+## Bulk decompilation
 
 - Reuse up to two independent decompilers per bulk request. Keep the existing string response by default. Pass `structured=true` to include each successful function's name, address and C text.
 

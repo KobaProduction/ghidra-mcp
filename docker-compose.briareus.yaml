@@ -15,8 +15,8 @@ services:
       GHIDRA_MCP_PROJECT_ROOT: /projects
       GHIDRA_MCP_SCRIPT_ROOT: /artifacts/scripts
       GHIDRA_MCP_SCRIPT_CACHE: /tmp/ghidra-script-cache
-      GHIDRA_MCP_WORKER_COUNT: '2'
-      GHIDRA_MCP_WORKER_JAVA_OPTS: -Xmx1024m -XX:+UseG1GC
+      GHIDRA_MCP_WORKER_COUNT: '10'
+      GHIDRA_MCP_WORKER_JAVA_OPTS: -Xmx1024m -XX:+UseG1GC -XX:ParallelGCThreads=2 -XX:ConcGCThreads=1
       JAVA_OPTS: -Xmx1024m -XX:+UseG1GC
       DEPLOYMENT_ENVIRONMENT: ${DEPLOYMENT_ENVIRONMENT:?}
     volumes:
@@ -24,7 +24,7 @@ services:
     - ghidra-projects:/projects
     - koba-artifacts:/artifacts
     mem_limit: 16g
-    pids_limit: 768
+    pids_limit: 2048
     healthcheck:
       test:
       - CMD-SHELL

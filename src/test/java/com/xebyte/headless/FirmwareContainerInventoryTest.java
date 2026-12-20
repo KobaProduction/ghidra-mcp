@@ -390,6 +390,11 @@ public class FirmwareContainerInventoryTest {
             Program reopened=owner.openProgramFromProject(path);
             assertNotNull(reopened);
             var readback=JsonHelper.parseJson(service.discoverFirmwareGuids(path,true).toJson());
+            var combined=JsonHelper.parseJson(service.verifyFirmwareEvidence(path).toJson());
+            assertEquals(combined.toString(), readback, combined.get("guids"));
+            assertEquals(Boolean.TRUE, ((Map<?,?>)combined.get("typing")).get("verify_only"));
+            assertEquals(Boolean.TRUE, ((Map<?,?>)combined.get("tables")).get("verify_only"));
+            assertFalse(reopened.isChanged());
             assertEquals(readback.toString(),result.get("evidence_sha256"),readback.get("evidence_sha256"));
             assertEquals(0,((Number)readback.get("created_count")).intValue());
             var repeated=JsonHelper.parseJson(service.discoverFirmwareGuids(path,false).toJson());
