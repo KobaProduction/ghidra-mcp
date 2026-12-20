@@ -589,6 +589,25 @@ public class AnalysisService {
         }
     }
 
+    @McpTool(path = "/batch_firmware_relations", method = "POST",
+            description = "Prepare verified target relations in parallel and persist on one exact open source, or read back saved receipts.",
+            category = "analysis")
+    public Response batchFirmwareRelations(
+            @Param(value = "program") String path,
+            @Param(value = "scope_sha256", source = ParamSource.BODY) String scope,
+            @Param(value = "plan_json", source = ParamSource.BODY) String plan,
+            @Param(value = "verify_only", source = ParamSource.BODY, defaultValue = "true") boolean verifyOnly) {
+        try {
+            Program source = exactOpenProgram(path);
+            if (programProvider.getAllOpenPrograms().length != 1 || programProvider.getProject() == null
+                    || source.isChanged()) return Response.err("One saved project program required");
+            var batch = new FirmwareRelationBatch(source, scope, plan);
+            return Response.ok(batch.run(programProvider.getProject().getProjectData(), threadingStrategy, verifyOnly));
+        } catch (Exception e) {
+            return Response.err("Firmware relation batch failed: " + e.getMessage());
+        }
+    }
+
     @McpTool(path = "/link_firmware_guid_candidates", method = "POST",
             description = "Compare two exact open program paths and persist native per-address GUID candidate relations in the source Program database. Never creates CALL XREFs; save and reopen to verify.",
             category = "analysis")

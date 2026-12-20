@@ -37,6 +37,66 @@ public class FirmwareGuidRelationsTest {
     }
 
     @Test
+    public void relationWidthRespectsAvailableProcessorsTargetsAndOverrides() {
+        assertEquals(32, FirmwareRelationBatch.width("auto", 36, 32));
+        assertEquals(16, FirmwareRelationBatch.width("auto", 16, 32));
+        assertEquals(32, FirmwareRelationBatch.width("60", 64, 32));
+        assertEquals(2, FirmwareRelationBatch.width("broken", 2, 8));
+        assertEquals(1, FirmwareRelationBatch.width("1", 36, 24));
+        assertEquals(3, FirmwareRelationBatch.width(null, 36, 3));
+    }
+
+    @Test
+    public void batchMatchesSinglePairAndRejectsBadTargetsBeforeAnyWrites() throws Exception {
+        var root = temp.getRoot().getAbsolutePath();
+        var project = GhidraProject.createProject(root, "test-relation-batch", false);
+        project.setDeleteOnClose(false);
+        var strategy = new com.xebyte.headless.DirectThreadingStrategy();
+        var targets = new java.util.ArrayList<java.util.Map<String,Object>>();
+        var expected = new java.util.ArrayList<Object>();
+        String payload;
+        try {
+            for (String id : java.util.List.of("a", "b", "c")) saveFixture(project, id, id.repeat(64));
+            var source = project.openProgram("/", "a", false);
+            for (String id : java.util.List.of("b", "c")) {
+                var target = project.openProgram("/", id, false);
+                targets.add(JsonHelper.mapOf("identity", FirmwareGuidRelations.identity(target)));
+                expected.add(FirmwareGuidRelations.link(source, target, SCOPE, true).get("relation_sha256"));
+                project.close(target);
+            }
+            var data = project.getProjectData();
+            var plan = JsonHelper.mapOf("source", FirmwareGuidRelations.identity(source), "targets", targets);
+            payload = JsonHelper.toJson(plan);
+            String stale = payload.replace("c".repeat(64), "f".repeat(64));
+            assertThrows(Exception.class, () -> new FirmwareRelationBatch(source, SCOPE, stale).run(data, strategy, false));
+            assertEquals(0, FirmwareGuidRelations.read(source, "/b", SCOPE).get("relation_count"));
+            targets.add(targets.getFirst());
+            assertThrows(IllegalArgumentException.class, () -> new FirmwareRelationBatch(source, SCOPE, JsonHelper.toJson(plan)));
+            var result = new FirmwareRelationBatch(source, SCOPE, payload).run(data, strategy, false);
+            assertEquals(2, ((java.util.List<?>) result.get("pairs")).size());
+            assertFalse(data.getFile("/b").isOpen());
+            assertFalse(data.getFile("/c").isOpen());
+            project.save(source);
+        } finally {
+            project.close();
+        }
+        project = GhidraProject.openProject(root, "test-relation-batch");
+        try {
+            var source = project.openProgram("/", "a", false);
+            var batch = new FirmwareRelationBatch(source, SCOPE, payload);
+            var read = batch.run(project.getProjectData(), strategy, true);
+            var pairs = (java.util.List<?>) read.get("pairs");
+            for (int i = 0; i < 2; i++) {
+                var guid = (java.util.Map<?,?>) ((java.util.Map<?,?>) pairs.get(i)).get("guid");
+                assertEquals(expected.get(i), guid.get("relation_sha256"));
+                assertEquals(1, guid.get("relation_count"));
+            }
+        } finally {
+            project.close();
+        }
+    }
+
+    @Test
     public void candidateMatchesAreNativePersistedAndNotCallEdges() throws Exception {
         String root = temp.getRoot().getAbsolutePath();
         GhidraProject project = GhidraProject.createProject(root, "guid-fixture", false);

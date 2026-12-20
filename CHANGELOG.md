@@ -2,6 +2,10 @@
 
 Complete version history for the Ghidra MCP Server project.
 
+## Headless firmware linking
+
+- Prepare target evidence on a bounded worker pool and share one source scan across up to 32 targets. Validate all identities before the single source transaction. Return ordered receipts for independent verification after reopen. Existing single-pair endpoints remain supported.
+
 ## Java-only engine distribution
 
 - Replace the standalone interpreter-based transport with a Java 21 JAR for stdio and stateless Streamable HTTP. Discover the connected engine's routes directly, with explicit selector support. Standalone calls use native paths and a single engine. Briareus retains its Rust worker manager and Analyzer-G projection.

@@ -1,7 +1,7 @@
 {
   "version": "7.0.0",
   "description": "GhidraMCP REST API Endpoint Specification",
-  "total_endpoints": 288,
+  "total_endpoints": 289,
   "categories": {
     "listing": "List program data",
     "getter": "Get specific data",
@@ -1087,6 +1087,13 @@
         "program"
       ],
       "description": "Disassemble function"
+    },
+    {
+      "path": "/batch_firmware_relations",
+      "method": "POST",
+      "category": "analysis",
+      "params": ["program", "scope_sha256", "plan_json", "verify_only"],
+      "description": "Prepare verified target relations in parallel and persist on one exact open source, or read back saved receipts."
     },
     {
       "path": "/verify_firmware_evidence",

@@ -20,6 +20,7 @@ services:
       # queue independent of project slots, export workers and Docker CPU quota.
       GHIDRA_MCP_ANALYSIS_THREADS: '${GHIDRA_MCP_ANALYSIS_THREADS:-6}'
       GHIDRA_MCP_DECOMPILE_THREADS: '${GHIDRA_MCP_DECOMPILE_THREADS:-10}'
+      GHIDRA_MCP_LINK_THREADS: '${GHIDRA_MCP_LINK_THREADS:-auto}'
       GHIDRA_MCP_WORKER_JAVA_OPTS: -Xmx1024m -XX:+UseG1GC -XX:ParallelGCThreads=2 -XX:ConcGCThreads=1
       JAVA_OPTS: -Xmx1024m -XX:+UseG1GC
       DEPLOYMENT_ENVIRONMENT: ${DEPLOYMENT_ENVIRONMENT:?}

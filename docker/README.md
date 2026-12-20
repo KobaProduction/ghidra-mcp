@@ -15,3 +15,13 @@ Inspect `firmware.complete` in the native `/run_analysis` result. A successful n
 The automatic pass skips previously analyzed programs and ordinary binaries. Setting `GHIDRA_MCP_AUTO_UEFI=false` disables the additional pass and leaves the existing explicit operations and early protection of referenced GUIDs available. Do not chain the upstream `UEFIHelper.java` after this pass. It can replace instructions and assign an application signature to a PEIM.
 
 BuildKit mounts the synthetic fixture for the image build only. A passing build must print `FIRMWARE_AUTO_SMOKE_PASS` after analysis, save, reopen and a second invocation using the runtime worker classpath.
+
+## Firmware link workers
+
+The headless `/batch_firmware_relations` operation uses a single project owner.
+It reads distinct saved targets in parallel and joins all workers before
+writing the open source. `GHIDRA_MCP_LINK_THREADS=auto` sizes a separate,
+reusable computation pool by available processors and batch size (up to 32
+targets). Idle threads expire after 30 seconds. Set a positive integer to
+lower the width or use 1 for serial preparation.
+Project-session count and decompiler parallelism remain independent.
