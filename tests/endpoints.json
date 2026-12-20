@@ -1531,7 +1531,8 @@
       "category": "utility",
       "params": [
         "address",
-        "program"
+        "program",
+        "trace_reference"
       ],
       "description": "Export function documentation"
     },

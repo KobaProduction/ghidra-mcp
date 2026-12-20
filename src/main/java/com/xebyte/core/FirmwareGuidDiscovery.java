@@ -211,7 +211,7 @@ public final class FirmwareGuidDiscovery {
         return null;
     }
 
-    // The durable job journal keeps only one sample. Prioritize a blocker
+    // Keep bounded blockers first in the durable job journal
     // without changing the order or content hashed for evidence readback.
     static List<Map<String,Object>> samples(List<Map<String,Object>> evidence) {
         return evidence.stream()

@@ -25,6 +25,21 @@ The Java transport discovers the active inventory from `/mcp/schema` on first us
 
 See [testing](docs/TESTING.md), [Docker configurations](docker/README.md), [BSim and processor checks](tools/README.md), [security](SECURITY.md) and [contributing](CONTRIBUTING.md). The [combined route catalog](tests/endpoints.json) includes GUI and headless routes. The list returned by the connected engine is authoritative.
 
+## Saved debugger evidence
+
+On project-backed providers, pass optional `trace_reference=/Traces/boot#42`
+to `get_function_documentation` with the program and function entry. This
+reads snapshot 42 in a closed Ghidra Debugger trace in the same project.
+The event thread's top frame must map to an instruction in the function,
+and known snapshot bytes must match. A valid `trace_proof` identifies the
+files, executable hash, snapshot, event time, thread, PCs and instruction.
+Missing or mismatched evidence returns `verified=false`. Calls without
+the parameter keep the original response.
+
+The check establishes what a trusted recording contains at one point.
+It cannot authenticate the recorder, validate a behavior description or
+collect live execution. Use recordings from a trusted source only.
+
 ## Agent reverse-engineering storage model
 
 The headless Docker deployment separates three concerns:

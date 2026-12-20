@@ -308,6 +308,10 @@ public class DocumentationHashService {
         return getFunctionDocumentation(functionAddress, null);
     }
 
+    public Response getFunctionDocumentation(String functionAddress, String programName) {
+        return getFunctionDocumentation(functionAddress, programName, "");
+    }
+
     @McpTool(path = "/get_function_documentation", description = "Export all documentation for a function. On programs with multiple address spaces (e.g., embedded targets), prefix addresses with the space name (mem:1000) to avoid ambiguous resolution.", category = "documentation")
     public Response getFunctionDocumentation(
             @Param(value = "address", paramType = "address",
@@ -316,7 +320,8 @@ public class DocumentationHashService {
                                + "embedded/microcontroller targets — are not address-space-agnostic; "
                                + "use get_address_spaces to discover spaces before assuming a plain hex "
                                + "address is unambiguous.") String functionAddress,
-            @Param(value = "program", description = "Target program name (omit to use the active program — always specify when multiple programs are open)", defaultValue = "") String programName) {
+            @Param(value = "program", description = "Target program name (omit to use the active program — always specify when multiple programs are open)", defaultValue = "") String programName,
+            @Param(value = "trace_reference", description = "Optional saved Ghidra Debugger project path and snapshot, /path#snap", defaultValue = "") String traceReference) {
         ServiceUtils.ProgramOrError pe = ServiceUtils.getProgramOrError(programProvider, programName);
         if (pe.hasError()) return pe.error();
         Program program = pe.program();
@@ -419,7 +424,7 @@ public class DocumentationHashService {
             // Completeness score - simplified version without full analysis
             double completenessScore = calculateSimpleCompletenessScore(func);
 
-            return Response.ok(JsonHelper.mapOf(
+            var documentation = JsonHelper.mapOf(
                 "hash", hash,
                 "source_program", program.getName(),
                 "source_address", addr.toString(),
@@ -432,7 +437,12 @@ public class DocumentationHashService {
                 "comments", commentsList,
                 "labels", labelsList,
                 "completeness_score", completenessScore
-            ));
+            );
+            if (traceReference != null && !traceReference.isBlank()) {
+                documentation.put("trace_proof", FunctionTraceEvidence.check(
+                        programProvider.getProject(), program, func, traceReference));
+            }
+            return Response.ok(documentation);
 
         } catch (Exception e) {
             return Response.err("Failed to export documentation: " + e.getMessage());
