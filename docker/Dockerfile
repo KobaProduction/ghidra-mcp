@@ -71,6 +71,7 @@ RUN set -eux; \
 # pointer arithmetic all depend on the patched native decompiler executable.
 # Keep source patches in the image build, rather than shipping an opaque binary.
 COPY patches/ghidra-12.1.3 /tmp/ghidra-native-patches
+ARG DECOMPILER_BUILD_JOBS
 RUN set -eux; \
     test "${GHIDRA_VERSION}" = "12.1.3"; \
     ROOT=/opt/ghidra; \
@@ -83,7 +84,15 @@ RUN set -eux; \
         patch --batch --forward -p1 -d "${ROOT}" \
           < "/tmp/ghidra-native-patches/${patchfile}"; \
     done; \
-    make -C "${CPP}" ghidra_opt -j2; \
+    cpus=$(nproc); \
+    if [ -r /sys/fs/cgroup/cpu.max ]; then \
+        read -r quota period < /sys/fs/cgroup/cpu.max; \
+        if [ "$quota" != max ] && [ "$quota" -lt "$((cpus * period))" ]; then cpus=$((quota / period)); fi; \
+    fi; \
+    jobs=${DECOMPILER_BUILD_JOBS:-$((cpus > 1 ? cpus / 2 : 1))}; \
+    case "$jobs" in 0*|*[!0-9]*) echo "Expected positive DECOMPILER_BUILD_JOBS" >&2; exit 1 ;; esac; \
+    echo "Build CPUs=$cpus jobs=$jobs"; \
+    make -C "${CPP}" ghidra_opt -j"$jobs"; \
     install -m 0755 "${CPP}/ghidra_opt" \
       "${ROOT}/Ghidra/Features/Decompiler/os/linux_x86_64/decompile"; \
     test -x "${ROOT}/Ghidra/Features/Decompiler/os/linux_x86_64/decompile"; \
