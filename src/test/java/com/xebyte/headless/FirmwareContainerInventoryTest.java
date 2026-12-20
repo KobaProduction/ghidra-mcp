@@ -247,11 +247,13 @@ public class FirmwareContainerInventoryTest {
                     var fixtureProgram=f.getProgram();
                     var undefined=ghidra.program.model.data.Undefined.getUndefinedDataType(fixtureProgram.getDefaultPointerSize());
                     var pointer=new ghidra.program.model.data.PointerDataType(ghidra.program.model.data.IntegerDataType.dataType,fixtureProgram.getDefaultPointerSize());
-                    f.updateFunction("__cdecl",new ghidra.program.model.listing.ReturnParameterImpl(undefined,fixtureProgram),
+                    f.updateFunction("__cdecl",new ghidra.program.model.listing.ReturnParameterImpl(
+                        ghidra.program.model.data.IntegerDataType.dataType,fixtureProgram),
                         List.of(new ghidra.program.model.listing.ParameterImpl(null,undefined,fixtureProgram,SourceType.DEFAULT),
                             new ghidra.program.model.listing.ParameterImpl(null,pointer,fixtureProgram,SourceType.DEFAULT)),
                         ghidra.program.model.listing.Function.FunctionUpdateType.DYNAMIC_STORAGE_FORMAL_PARAMS,false,SourceType.DEFAULT);
                     f.setSignatureSource(SourceType.ANALYSIS);
+                    f.setReturnType(ghidra.program.model.data.IntegerDataType.dataType,SourceType.ANALYSIS);
                     assertEquals(SourceType.DEFAULT,f.getParameter(1).getSource());
                 }
                 if(protect) f.setSignatureSource(SourceType.USER_DEFINED);
@@ -361,7 +363,17 @@ public class FirmwareContainerInventoryTest {
             threading.executeWrite(p,"synthetic GUID references",()->{
                 var block=p.getMemory().createInitializedBlock(".fixture_data",start,0x100,(byte)0,TaskMonitor.DUMMY,false);
                 block.setExecute(executable);
-                for (int offset:new int[]{0,32,64,96}) p.getMemory().setBytes(start.add(offset),known);
+                for (int offset:new int[]{0,32,64,96,128,160}) p.getMemory().setBytes(start.add(offset),known);
+                var refs=p.getReferenceManager();
+                for (int offset:new int[]{128,160}) {
+                    var slot=start.add(offset);
+                    refs.addMemoryReference(entry,slot,ghidra.program.model.symbol.RefType.READ,SourceType.ANALYSIS,-1);
+                    refs.addMemoryReference(entry,slot.add(8),ghidra.program.model.symbol.RefType.READ,SourceType.ANALYSIS,-1);
+                    var word=ghidra.program.model.data.Undefined.getUndefinedDataType(8);
+                    p.getListing().createData(slot,word);
+                    p.getListing().createData(slot.add(8),word);
+                }
+                p.getSymbolTable().createLabel(start.add(168),"protected_interior",SourceType.USER_DEFINED);
                 p.getReferenceManager().addMemoryReference(entry,start,ghidra.program.model.symbol.RefType.DATA,SourceType.USER_DEFINED,-1);
                 p.getReferenceManager().addMemoryReference(entry,start.add(32),ghidra.program.model.symbol.RefType.DATA,SourceType.USER_DEFINED,-1);
                 if(executable) {
@@ -373,12 +385,15 @@ public class FirmwareContainerInventoryTest {
                 return null;
             });
             var preview=JsonHelper.parseJson(service.discoverFirmwareGuids(path,true).toJson());
-            assertEquals(preview.toString(),executable?3:2,((Number)preview.get("candidate_count")).intValue());
-            assertEquals(1,((Number)preview.get("eligible_count")).intValue());
+            assertEquals(preview.toString(),executable?5:4,((Number)preview.get("candidate_count")).intValue());
+            assertEquals(2,((Number)preview.get("eligible_count")).intValue());
             assertNull(p.getListing().getDefinedDataAt(start));
             var result=JsonHelper.parseJson(service.discoverFirmwareGuids(path,false).toJson());
-            assertEquals(result.toString(),1,((Number)result.get("created_count")).intValue());
-            assertEquals(executable?2:1,((Number)result.get("blocked_count")).intValue());
+            assertEquals(result.toString(),2,((Number)result.get("created_count")).intValue());
+            assertEquals(executable?3:2,((Number)result.get("blocked_count")).intValue());
+            assertEquals("EFI_GUID",p.getListing().getDefinedDataAt(start.add(128)).getDataType().getName());
+            assertEquals(8,p.getListing().getDefinedDataAt(start.add(160)).getLength());
+            assertEquals("protected_interior",p.getSymbolTable().getPrimarySymbol(start.add(168)).getName());
             assertEquals(false,result.get("complete"));
             assertEquals("EFI_GUID",p.getListing().getDefinedDataAt(start).getDataType().getName());
             assertEquals(4,p.getListing().getDefinedDataAt(start.add(32)).getLength());

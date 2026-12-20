@@ -39,7 +39,9 @@ import java.util.concurrent.TimeUnit;
  * stock disassembly of eligible undefined x86 entries. It does not invent an indirect call edge.
  */
 final class DirectCallRecovery {
-    private static final long MAX_SCANNED = 1_000_000;
+    // Includes each p-code operation, not just decoded instructions. Keep
+    // the independent wall-clock, candidate and recursion bounds in force.
+    private static final long MAX_SCANNED = 2_000_000;
     private static final long MAX_BODY_ADDRESSES = 65_536;
     private static final long MAX_NEW_DECODE_BYTES = 4096;
     private static final int MAX_CANDIDATES = 512;
@@ -221,6 +223,8 @@ final class DirectCallRecovery {
             }
             // Union interpretations are ambiguous. Only defined structure
             // members and array elements with a concrete function type count.
+            if (type instanceof ghidra.program.model.data.Array array &&
+                    array.getDataType() instanceof ghidra.program.model.data.ByteDataType) return;
             if (data.isStructure() || data.isArray()) {
                 for (int i = 0; i < data.getNumComponents() && !bounded; i++) {
                     if (!step()) return;

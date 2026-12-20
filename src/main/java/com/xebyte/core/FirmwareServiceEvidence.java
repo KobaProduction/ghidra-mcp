@@ -578,16 +578,24 @@ final class FirmwareServiceEvidence {
         return new TypedSignature(name,def,"native_typed_indirect_call");
     }
 
-    private static boolean canonicalPeiService(Program p,TypedSignature signature) {
+    private static boolean canonicalService(Program p,TypedSignature signature,boolean pei) {
         if(!"native_typed_indirect_call".equals(signature.evidence()) ||
             !(signature.signature() instanceof FunctionDefinition actual))return false;
-        String slot=switch(signature.name()) {
+        String slot=pei ? switch(signature.name()) {
             case "EFI_PEI_INSTALL_PPI" -> "InstallPpi";
             case "EFI_PEI_LOCATE_PPI" -> "LocatePpi";
             default -> null;
+        } : switch(signature.name()) {
+            case "EFI_LOCATE_PROTOCOL" -> "LocateProtocol";
+            case "EFI_HANDLE_PROTOCOL" -> "HandleProtocol";
+            case "EFI_OPEN_PROTOCOL" -> "OpenProtocol";
+            case "EFI_INSTALL_PROTOCOL_INTERFACE" -> "InstallProtocolInterface";
+            case "EFI_REINSTALL_PROTOCOL_INTERFACE" -> "ReinstallProtocolInterface";
+            case "EFI_CREATE_EVENT_EX" -> "CreateEventEx";
+            default -> null;
         };
         if(slot==null)return false;
-        DataType type=p.getDataTypeManager().getDataType("/PiPeiCis.h/EFI_PEI_SERVICES");
+        DataType type=p.getDataTypeManager().getDataType(pei?"/PiPeiCis.h/EFI_PEI_SERVICES":"/UefiSpec.h/EFI_BOOT_SERVICES");
         if(!(unwrap(type) instanceof Structure table))return false;
         for(var component:table.getDefinedComponents())if(slot.equals(component.getFieldName())){
             FunctionDefinition expected=method(component.getDataType());
@@ -605,7 +613,7 @@ final class FirmwareServiceEvidence {
     }
 
     private static List<Map<String,Object>> observations(Program p,Function caller,PcodeOp op,
-            Map<String,Integer> diagnostics,boolean verifiedPei) throws Exception {
+            Map<String,Integer> diagnostics,boolean verifiedPei,boolean verifiedBoot) throws Exception {
         if (op.getOpcode()!=PcodeOp.CALL && op.getOpcode()!=PcodeOp.CALLIND) return List.of();
         TypedSignature signature=signature(p,op);
         if (signature==null) {diagnostics.merge("unsupported_or_untyped_call",1,Integer::sum);return List.of();}
@@ -623,7 +631,7 @@ final class FirmwareServiceEvidence {
         }
         Address argument=constantAddress(p,op.getInput(service.argument()+1));
         if (argument==null) {diagnostics.merge("argument_address_unresolved",1,Integer::sum);return List.of();}
-        boolean nativePei=verifiedPei && canonicalPeiService(p,signature);
+        boolean nativePei=verifiedPei && canonicalService(p,signature,true);
         if(verifiedPei && !nativePei)diagnostics.merge("canonical_service_signature_unverified",1,Integer::sum);
         if(nativePei && service.descriptor()){
             var descriptors=nativeDescriptors(p,argument);
@@ -653,7 +661,8 @@ final class FirmwareServiceEvidence {
         if(guidAddress==null) {diagnostics.merge("descriptor_unresolved",1,Integer::sum);return List.of();}
         String id=guid(p,guidAddress);
         String guidEvidence="native_defined_efi_guid";
-        if(id==null && nativePei && staticData(p,guidAddress,16)) {
+        if(id==null && (nativePei || (verifiedBoot && canonicalService(p,signature,false))) &&
+                staticData(p,guidAddress,16)) {
             id=guidBytes(p,guidAddress);guidEvidence="native_abi_guid_argument_bytes";
         }
         if(id==null) {diagnostics.merge("guid_unresolved",1,Integer::sum);return List.of();}
@@ -876,6 +885,8 @@ final class FirmwareServiceEvidence {
         var entry=FirmwareUefiTypes.run(p,true);
         boolean verifiedPei=entry.get("complete")==Boolean.TRUE && entry.get("evidence") instanceof Map<?,?> e &&
             java.util.Set.of("PEI","PEI_CORE").contains(e.get("phase"));
+        boolean verifiedBoot=entry.get("complete")==Boolean.TRUE && entry.get("evidence") instanceof Map<?,?> e &&
+            java.util.Set.of("DXE","SMM_TRADITIONAL","SMM_DXE_COMBINED","UEFI_APPLICATION").contains(e.get("phase"));
         int decompiled=0,failures=0;
         boolean bounded=false;
         long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(45);
@@ -897,7 +908,7 @@ final class FirmwareServiceEvidence {
                 while(ops.hasNext()) {
                     if (++scanned[0]>MAX_ITEMS || System.nanoTime()-deadline>=0) {bounded=true;break;}
                     PcodeOp op=ops.next();
-                    var observations=observations(p,f,op,diagnostics,verifiedPei);
+                    var observations=observations(p,f,op,diagnostics,verifiedPei,verifiedBoot);
                     if(observations.isEmpty())continue;
                     Address call=op.getSeqnum().getTarget();
                     for(var row:observations){

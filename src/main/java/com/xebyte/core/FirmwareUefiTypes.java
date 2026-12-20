@@ -121,7 +121,7 @@ final class FirmwareUefiTypes {
             case "Combined SMM Module/DXE Driver" -> {phase="SMM_DXE_COMBINED";definition=DXE;}
             case "DXE Driver" -> {phase="DXE";definition=DXE;}
             case "Application" -> {phase="UEFI_APPLICATION";definition=DXE;}
-            default -> throw new IllegalArgumentException("FFS phase not supported unambiguously");
+            default -> throw new IllegalArgumentException("FFS phase not supported unambiguously: "+owner.get("file_type"));
         }
         require(provenance.get("depex_sections") instanceof List<?>,"Missing native DEPEX provenance");
         for (Object dep:(List<?>)provenance.get("depex_sections")) {
@@ -172,8 +172,9 @@ final class FirmwareUefiTypes {
         require(block!=null && block.isInitialized() && block.isExecute() &&
             p.getSymbolTable().isExternalEntryPoint(entry),"Header entry is not a registered executable entry");
         Function function=p.getFunctionManager().getFunctionAt(entry);
-        require(function!=null && !function.isThunk() && !function.isExternal() &&
+        require(function!=null && !function.isExternal() &&
             p.getListing().getInstructionAt(entry)!=null,"No decoded native function at verified entry");
+        require(!function.isThunk(),"Verified entry is a thunk; target ABI not verified");
         return new Context(phase,size==4?"uefi_ia32.gdt":"uefi_x64.gdt",definition,convention,size,rva,entry,function);
     }
 
@@ -275,6 +276,14 @@ final class FirmwareUefiTypes {
         return target!=null && (Undefined.isUndefined(target) || target instanceof AbstractIntegerDataType);
     }
 
+    private static boolean inferredStatus(Function f,Context c) {
+        return (DXE.equals(c.definition()) || PEIM.equals(c.definition())) &&
+            f.getSignatureSource()==SourceType.ANALYSIS &&
+            f.getReturn().getSource()==SourceType.ANALYSIS &&
+            f.getReturnType() instanceof AbstractIntegerDataType &&
+            f.getReturnType().getLength()==c.pointerSize();
+    }
+
     private static boolean untyped(Function f,Context c) {
         String existing=f.getCallingConventionName();
         String defaultConvention=f.getProgram().getCompilerSpec().getDefaultCallingConvention().getName();
@@ -287,8 +296,9 @@ final class FirmwareUefiTypes {
                 param.getComment()==null && (Undefined.isUndefined(param.getDataType()) ||
                     defaultPlaceholder(param)) &&
                 param.getDataType().getLength()==c.pointerSize()) &&
-            (Undefined.isUndefined(f.getReturnType()) || f.getReturnType() instanceof VoidDataType) &&
-            f.getReturn().getSource()!=SourceType.USER_DEFINED && f.getReturn().getComment()==null;
+            (Undefined.isUndefined(f.getReturnType()) || f.getReturnType() instanceof VoidDataType || inferredStatus(f,c)) &&
+            (f.getReturn().getSource()==SourceType.DEFAULT || f.getReturn().getSource()==SourceType.ANALYSIS) &&
+            f.getReturn().getComment()==null;
     }
 
     private static Map<String,Object> verified(Program p, Context c, FunctionDefinition def,

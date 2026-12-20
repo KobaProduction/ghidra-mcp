@@ -3,6 +3,8 @@ package com.xebyte.core;
 import ghidra.framework.Application;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.data.DataType;
+import ghidra.program.model.data.DataUtilities;
+import ghidra.program.model.data.Undefined;
 import ghidra.program.model.listing.Program;
 import ghidra.program.model.mem.MemoryBlock;
 
@@ -21,7 +23,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 /** Recognize known GUID bytes at existing native data-reference destinations.
- * Never scan code blindly, clear listing units, rename symbols, or infer calls.
+ * Only refine undefined storage. Never rename symbols or infer calls.
  * Caller owns the transaction; an insertion/readback error rolls back all edits.
  */
 final class FirmwareGuidDiscovery {
@@ -79,6 +81,42 @@ final class FirmwareGuidDiscovery {
             b.order(ByteOrder.BIG_ENDIAN).getLong());
     }
 
+    static boolean occupied(Program p,Address start,int size,Address a) {
+        var data=p.getListing().getDefinedDataContaining(a);
+        if(data==null)return false;
+        if(!(data.getDataType() instanceof Undefined) || data.getMinAddress().compareTo(start)<0 ||
+                data.getMaxAddress().subtract(start)>=size)return true;
+        // A placeholder with explicit metadata is not disposable.
+        if(data.getReferencesFrom().length!=0 || data.getNames().length!=0)return true;
+        for(var kind:ghidra.program.model.listing.CommentType.values())
+            if(data.getComment(kind)!=null)return true;
+        return false;
+    }
+
+    static void define(Program p,Address start,DataType type) throws Exception {
+        DataUtilities.createData(p,start,type,type.getLength(),false,
+            DataUtilities.ClearDataMode.CLEAR_ALL_UNDEFINED_CONFLICT_DATA);
+    }
+
+    // Compilers copy GUIDs in chunks. A native read of the second word is
+    // compatible with the object. Preserve explicit labels and analyst references.
+    private static boolean safeReferences(Program p,Address a,boolean interior) {
+        var symbol=p.getSymbolTable().getPrimarySymbol(a);
+        if(interior && symbol!=null && !symbol.isDynamic())return false;
+        int checked=0;
+        for(var ref:p.getReferenceManager().getReferencesTo(a)) {
+            if(++checked>4096 || ref.getReferenceType().isWrite() || ref.getReferenceType().isFlow())return false;
+            if(!interior)continue;
+            var source=ref.getSource();
+            if((source!=ghidra.program.model.symbol.SourceType.DEFAULT &&
+                source!=ghidra.program.model.symbol.SourceType.ANALYSIS) ||
+                !ref.isMemoryReference() || !ref.getReferenceType().isData() ||
+                p.getListing().getInstructionAt(ref.getFromAddress())==null ||
+                p.getFunctionManager().getFunctionContaining(ref.getFromAddress())==null)return false;
+        }
+        return true;
+    }
+
     private static String state(Program p,Address start,DataType type) {
         var listing=p.getListing();
         var current=listing.getDefinedDataAt(start);
@@ -87,13 +125,10 @@ final class FirmwareGuidDiscovery {
             current.getDataType().isEquivalent(type)) return "typed";
         for (int i=0;i<16;i++) {
             Address a=start.add(i);
-            if (listing.getDefinedDataContaining(a)!=null || listing.getInstructionContaining(a)!=null ||
+            if (occupied(p,start,16,a) || listing.getInstructionContaining(a)!=null ||
                 p.getFunctionManager().getFunctionContaining(a)!=null ||
                 p.getSymbolTable().isExternalEntryPoint(a)) return "blocked";
-            // A separately referenced or named interior address may belong to a
-            // different object. Preserve it rather than merging the regions.
-            if (i>0 && (p.getReferenceManager().getReferenceCountTo(a)>0 ||
-                p.getSymbolTable().getPrimarySymbol(a)!=null)) return "blocked";
+            if(!safeReferences(p,a,i>0))return "blocked";
         }
         return "eligible";
     }
@@ -150,7 +185,7 @@ final class FirmwareGuidDiscovery {
             if ("eligible".equals(state) && !verifyOnly) {
                 if (!"eligible".equals(state(p,m.address(),type)))
                     throw new IllegalStateException("GUID candidate overlap changed during apply");
-                p.getListing().createData(m.address(),type);
+                define(p,m.address(),type);
                 if (!"typed".equals(state(p,m.address(),type)))
                     throw new IllegalStateException("Native GUID type readback failed");
                 state="typed";

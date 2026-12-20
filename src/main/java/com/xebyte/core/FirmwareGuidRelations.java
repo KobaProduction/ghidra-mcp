@@ -81,6 +81,9 @@ final class FirmwareGuidRelations {
                         id.toString(), data.getDataType().getPathName()));
                 return;
             }
+            // Primitive byte arrays cannot contain a defined EFI_GUID component.
+            if (type instanceof ghidra.program.model.data.Array array &&
+                    array.getDataType() instanceof ghidra.program.model.data.ByteDataType) return;
             if (data.isStructure() || data.isArray()) {
                 for (int i = 0; i < data.getNumComponents() && complete; i++) {
                     if (++visited > MAX_ITEMS || System.nanoTime() - deadline >= 0) {

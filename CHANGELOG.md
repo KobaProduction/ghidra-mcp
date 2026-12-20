@@ -2,6 +2,12 @@
 
 Complete version history for the Ghidra MCP Server project.
 
+## Firmware analysis evidence
+
+- Refine analysis-derived, pointer-sized EFI status returns and undefined storage backed by native references. Preserve explicit types, named interior objects, instructions and ambiguous entries.
+- Resolve static GUID arguments of verified Boot Services calls from canonical ABI evidence. Keep byte evidence distinct from a defined GUID.
+- Skip primitive byte arrays when enumerating typed pointers and GUIDs. Bound recovery at two million evidence items with the existing time limit. Report entry thunks and protected table storage explicitly.
+
 ## Briareus worker pool and firmware readback
 
 - Separate project workers from compute threads. Briareus defaults to six Ghidra analysis threads per JVM to reduce lock contention during parameter identification. Set `GHIDRA_MCP_ANALYSIS_THREADS` to a positive integer or `auto` for all visible CPUs. Explicit `-Dcpu.core.override` takes precedence. Concurrent bulk requests share a separate pool of ten decompiler threads per JVM (`GHIDRA_MCP_DECOMPILE_THREADS`, or `auto` for up to 20 functions per request). Idle threads expire after 30 seconds.

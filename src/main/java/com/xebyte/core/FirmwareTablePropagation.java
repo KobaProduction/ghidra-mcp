@@ -125,7 +125,7 @@ final class FirmwareTablePropagation {
         if(old!=null && old.getLength()==n && old.getDataType().isEquivalent(s.origin().type())) return "typed";
         for(int i=0;i<n;i++) {
             var a=address.add(i);
-            if(listing.getDefinedDataContaining(a)!=null || listing.getInstructionContaining(a)!=null ||
+            if(FirmwareGuidDiscovery.occupied(p,address,n,a) || listing.getInstructionContaining(a)!=null ||
                     p.getFunctionManager().getFunctionContaining(a)!=null ||
                     i>0 && (p.getSymbolTable().getPrimarySymbol(a)!=null ||
                     p.getReferenceManager().getReferenceCountTo(a)>0)) return "blocked";
@@ -192,13 +192,21 @@ final class FirmwareTablePropagation {
         for(var s:slots.values()) {
             String state=conflicts.contains(s.address())?"blocked":slotState(p,s);
             if("eligible".equals(state) && !verifyOnly) {
-                p.getListing().createData(s.address(),s.origin().type());
+                FirmwareGuidDiscovery.define(p,s.address(),s.origin().type());
                 if(!"typed".equals(slotState(p,s))) throw new IllegalStateException("Native service-table pointer readback failed");
                 state="typed";changed++;
             }
             switch(state) {case "typed"->typed++;case "blocked"->blocked++;default->eligible++;}
-            evidence.add(JsonHelper.mapOf("address",s.address().toString(),"address_space",s.address().getAddressSpace().getName(),
-                "write",s.write().toString(),"type",s.origin().type().getPathName(),"origin",s.origin().proof(),"state",state));
+            var row=JsonHelper.mapOf("address",s.address().toString(),"address_space",s.address().getAddressSpace().getName(),
+                "write",s.write().toString(),"type",s.origin().type().getPathName(),"origin",s.origin().proof(),"state",state);
+            if("blocked".equals(state)) {
+                var block=p.getMemory().getBlock(s.address());
+                if(conflicts.contains(s.address()))row.put("reason","conflicting assignments");
+                else if(block!=null && (block.isExecute() || !block.isWrite()))
+                    row.put("reason","requires writable non-executable storage");
+                else row.put("reason","storage, references or unique write not verified");
+            }
+            evidence.add(row);
         }
         String digest=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(
             JsonHelper.toJson(JsonHelper.mapOf("entry",entry.get("signature_sha256"),"slots",evidence)).getBytes(StandardCharsets.UTF_8)));
