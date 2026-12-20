@@ -4,7 +4,7 @@ Complete version history for the Ghidra MCP Server project.
 
 ## Briareus worker pool and firmware readback
 
-- Separate project workers from compute threads. In Briareus, each worker uses the CPUs visible to its JVM for Ghidra's analysis pool (`GHIDRA_MCP_ANALYSIS_THREADS=auto`, or a positive integer). Explicit `-Dcpu.core.override` takes precedence. Concurrent bulk requests share a separate pool of ten decompiler threads per JVM (`GHIDRA_MCP_DECOMPILE_THREADS`, or `auto` for up to 20 functions per request). Idle threads expire after 30 seconds.
+- Separate project workers from compute threads. Briareus defaults to six Ghidra analysis threads per JVM to reduce lock contention during parameter identification. Set `GHIDRA_MCP_ANALYSIS_THREADS` to a positive integer or `auto` for all visible CPUs. Explicit `-Dcpu.core.override` takes precedence. Concurrent bulk requests share a separate pool of ten decompiler threads per JVM (`GHIDRA_MCP_DECOMPILE_THREADS`, or `auto` for up to 20 functions per request). Idle threads expire after 30 seconds.
 
 - Start ten isolated Briareus workers. Read back UEFI signatures, GUIDs and table evidence concurrently under one request. Reuse the parsed GUID database while its content digest matches.
 

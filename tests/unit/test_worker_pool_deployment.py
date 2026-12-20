@@ -45,3 +45,12 @@ def test_worker_heap_budget_stays_below_container_limit() -> None:
 
     # Leave native/JVM/Ghidra overhead outside the configured maximum heaps.
     assert total_heap_mib <= container_limit_mib * 0.80
+
+
+def test_briareus_separates_analysis_from_project_slots_and_exports() -> None:
+    config = (ROOT / "docker-compose.briareus.yaml").read_text(encoding="utf-8")
+    assert "GHIDRA_MCP_WORKER_COUNT: '10'" in config
+    for setting, default in (("ANALYSIS_THREADS", 6), ("DECOMPILE_THREADS", 10)):
+        key = f"GHIDRA_MCP_{setting}"
+        assert f"{key}: '${{{key}:-{default}}}'" in config
+    assert not re.search(r"^\s*(cpus|cpuset|cpu_quota):", config, re.MULTILINE)
