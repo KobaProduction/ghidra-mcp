@@ -1055,6 +1055,11 @@ final class FirmwareServiceEvidence {
         return result;
     }
 
+    static String scanLimit(int items, long now, long deadline) {
+        if (items > MAX_ITEMS) return "service_item_limit";
+        return now - deadline >= 0 ? "service_time_limit" : null;
+    }
+
     static Map<String,Object> analyze(Program p,String scope,boolean dryRun) throws Exception {
         String key=name(scope);
         var identity=FirmwareGuidRelations.identity(p);
@@ -1067,7 +1072,7 @@ final class FirmwareServiceEvidence {
         boolean verifiedBoot=entry.get("complete")==Boolean.TRUE && entry.get("evidence") instanceof Map<?,?> e &&
             java.util.Set.of("DXE","SMM_CORE","SMM_TRADITIONAL","SMM_DXE_COMBINED","UEFI_APPLICATION").contains(e.get("phase"));
         int decompiled=0,failures=0,outputBytes=0,outputRows=0;
-        boolean bounded=false;
+        String limitReason=null, firstFailure=null;
         long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(45);
         var decompiler=new DecompInterface();
         try {
@@ -1080,30 +1085,30 @@ final class FirmwareServiceEvidence {
             // short candidate that is also a caller, retain only the direct
             // calls until all wrapper signatures are known.
             var pending=new TreeMap<Address,List<PcodeOp>>();
-            for (int pass=0;pass<2 && !bounded;pass++) {
+            for (int pass=0;pass<2 && limitReason==null;pass++) {
               if (pass==1) {
                 for (Address target:wrappers.keySet()) {
                     var refs=p.getReferenceManager().getReferencesTo(target);
                     while (refs.hasNext()) {
-                        if (++scanned[0]>MAX_ITEMS || System.nanoTime()-deadline>=0) {bounded=true;break;}
+                        if ((limitReason=scanLimit(++scanned[0],System.nanoTime(),deadline))!=null) break;
                         var ref=refs.next();
                         if (!ref.getReferenceType().isCall()) continue;
                         var parent=p.getFunctionManager().getFunctionContaining(ref.getFromAddress());
                         if (parent!=null) callers.put(parent.getEntryPoint(),parent);
                     }
-                    if (bounded) break;
+                    if (limitReason!=null) break;
                 }
-                if (bounded) break;
+                if (limitReason!=null) break;
               }
               Iterable<Function> functions=pass==0?p.getFunctionManager().getFunctions(true):callers.values();
               for (Function f:functions) {
-                if (++scanned[0]>MAX_ITEMS || System.nanoTime()-deadline>=0) {bounded=true;break;}
+                if ((limitReason=scanLimit(++scanned[0],System.nanoTime(),deadline))!=null) break;
                 boolean relevant=pass==1 || hasRelevantCall(p,f,scanned);
-                if (scanned[0]>MAX_ITEMS) {bounded=true;break;}
+                if (scanned[0]>MAX_ITEMS) {limitReason="service_item_limit";break;}
                 if (!relevant) continue;
                 Address entryPoint=f.getEntryPoint();
                 if (pass==0 && verifiedPei && !possibleForwarder(f)) {
-                    if (decompiled+callers.size()>=MAX_FUNCTIONS) {bounded=true;break;}
+                    if (decompiled+callers.size()>=MAX_FUNCTIONS) {limitReason="service_function_limit";break;}
                     callers.put(entryPoint,f);
                     continue;
                 }
@@ -1113,16 +1118,19 @@ final class FirmwareServiceEvidence {
                     ops=prior.iterator();
                     diagnostics.merge("reused_wrapper_callers",1,Integer::sum);
                 } else {
-                    if (decompiled>=MAX_FUNCTIONS) {bounded=true;break;}
+                    if (decompiled>=MAX_FUNCTIONS) {limitReason="service_function_limit";break;}
                     if (pass==0 && verifiedPei) pending.put(entryPoint,new ArrayList<>());
                     decompiled++;
                     int seconds=(int)Math.max(1,Math.min(5,TimeUnit.NANOSECONDS.toSeconds(deadline-System.nanoTime())));
                     var result=decompiler.decompileFunction(f,seconds,TaskMonitor.DUMMY);
-                    if (!result.decompileCompleted() || result.getHighFunction()==null) {failures++;continue;}
+                    if (!result.decompileCompleted() || result.getHighFunction()==null) {
+                        if (failures++==0) firstFailure=entryPoint.toString(true);
+                        continue;
+                    }
                     ops=result.getHighFunction().getPcodeOps();
                 }
                 while(ops.hasNext()) {
-                    if (++scanned[0]>MAX_ITEMS || System.nanoTime()-deadline>=0) {bounded=true;break;}
+                    if ((limitReason=scanLimit(++scanned[0],System.nanoTime(),deadline))!=null) break;
                     PcodeOp op=ops.next();
                     if (pass==0 && verifiedPei && op.getOpcode()==PcodeOp.CALL) {
                         var callee=p.getFunctionManager().getFunctionAt(op.getInput(0).getAddress());
@@ -1155,17 +1163,18 @@ final class FirmwareServiceEvidence {
                     if (bytes>MAX_BYTES-outputBytes || observations.size()>MAX_ROWS-outputRows ||
                             !fitsCallBudget(text,bytes)) {
                         diagnostics.merge("service_output_limit",1,Integer::sum);
-                        bounded=true;
+                        limitReason="service_output_limit";
                         break;
                     }
                     outputBytes+=bytes;
                     outputRows+=observations.size();
                     rows.put(call,text);
                 }
-                if (bounded) break;
+                if (limitReason!=null) break;
               }
             }
         } finally { decompiler.dispose(); }
+        boolean bounded=limitReason!=null;
         boolean complete=!bounded && failures==0;
         Snapshot next=snapshot(rows);
         Snapshot old=read(p,scope,null);
@@ -1182,6 +1191,7 @@ final class FirmwareServiceEvidence {
         }
         return JsonHelper.mapOf("success",true,"program_identity",identity,"scope_sha256",scope,
             "dry_run",dryRun,"complete",complete,"bounded",bounded,"decompile_failures",failures,
+            "limit_reason",limitReason,"first_failed_entry",firstFailure,
             "decompiled_functions",decompiled,"diagnostics",diagnostics,"observation_count",next.count(),"evidence_sha256",next.digest(),
             "changed",changed,"persisted",!dryRun&&complete,
             "kind","typed_static_service_call","runtime_success_verified",false);

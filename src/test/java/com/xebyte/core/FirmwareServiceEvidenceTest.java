@@ -17,6 +17,12 @@ import java.util.List;
 import static org.junit.Assert.*;
 
 public class FirmwareServiceEvidenceTest {
+    @Test public void scanReportsTheTriggeringBudget() {
+        assertNull(FirmwareServiceEvidence.scanLimit(250_000, 99L, 100L));
+        assertEquals("service_time_limit", FirmwareServiceEvidence.scanLimit(1, 100L, 100L));
+        assertEquals("service_item_limit", FirmwareServiceEvidence.scanLimit(250_001, 99L, 100L));
+    }
+
     @Rule public TemporaryFolder temp=new TemporaryFolder();
     private static final String SCOPE="e".repeat(64);
 

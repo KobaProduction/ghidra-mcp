@@ -736,17 +736,24 @@ public class XrefCallGraphService {
         }
     }
 
-    /**
-     * Get the complete call graph for the entire program
-     */
+    public Response getFullCallGraph(String format, int limit, String programName) {
+        return getFullCallGraph(format, limit, programName, "");
+    }
+
     @McpTool(path = "/get_full_call_graph", description = "Get entire program call graph", category = "xref")
     public Response getFullCallGraph(
-            @Param(value = "format", defaultValue = "edges", description = "Output format: edges (text), adjacency, dot, mermaid, json_edges (address-based JSON for automation)") String format,
-            @Param(value = "limit", defaultValue = "1000", description = "Max edges to return. 0 = unlimited.") int limit,
-            @Param(value = "program", defaultValue = "") String programName) {
+            @Param(value = "format", defaultValue = "edges", description = "Output format: edges, adjacency, dot, mermaid, json_edges or unresolved_calls (page executable calls without an owning function)") String format,
+            @Param(value = "limit", defaultValue = "1000", description = "Max edges (0 = unlimited). For unresolved_calls use 1..1000.") int limit,
+            @Param(value = "program", defaultValue = "") String programName,
+            @Param(value = "cursor", defaultValue = "", description = "For unresolved_calls only. Pass next_cursor on the unchanged program until complete=true, even after an empty page.") String cursor) {
         ServiceUtils.ProgramOrError pe = ServiceUtils.getProgramOrError(programProvider, programName);
         if (pe.hasError()) return pe.error();
         Program program = pe.program();
+
+        if ("unresolved_calls".equals(format)) {
+            return CallSiteGaps.page(program, limit, cursor, CallSiteGaps.MAX_SOURCES);
+        }
+        if (cursor != null && !cursor.isEmpty()) return Response.err("Cursor requires format=unresolved_calls");
 
         // limit=0 means unlimited
         int effectiveLimit = (limit <= 0) ? Integer.MAX_VALUE : limit;
@@ -762,11 +769,9 @@ public class XrefCallGraphService {
         List<Map<String, String>> addressEdges = "json_edges".equals(format) ? new ArrayList<>() : null;
         int relationshipCount = 0;
 
-        // Build complete call graph
+        // One additional distinct edge proves truncation. A page may fit exactly.
+        boolean edgesTruncated = false;
         for (Function function : functionManager.getFunctions(true)) {
-            if (relationshipCount >= effectiveLimit) {
-                break;
-            }
 
             String functionKey = graphKey(function);
             String callerAddr = function.getEntryPoint().toString();
@@ -781,7 +786,7 @@ public class XrefCallGraphService {
             AddressSetView functionBody = function.getBody();
             InstructionIterator instructions = listing.getInstructions(functionBody, true);
 
-            while (instructions.hasNext() && relationshipCount < effectiveLimit) {
+            while (instructions.hasNext() && !edgesTruncated) {
                 Instruction instr = instructions.next();
 
                 if (instr.getFlowType().isCall()) {
@@ -796,6 +801,10 @@ public class XrefCallGraphService {
                                 // Deduplicate: only count each caller→callee pair once.
                                 // For json_edges, dedupe on address (the stable id);
                                 // for text formats, dedupe on the graph key.
+                                if (relationshipCount == effectiveLimit && !callees.contains(calleeKey)) {
+                                    edgesTruncated = true;
+                                    break;
+                                }
                                 boolean newForText = callees.add(calleeKey);
                                 boolean newForJson = calleeAddrs != null && calleeAddrs.add(calleeAddr);
                                 if (newForText || newForJson) {
@@ -808,9 +817,6 @@ public class XrefCallGraphService {
                                             "callee_name", targetFunc.getName()
                                         ));
                                     }
-                                    if (relationshipCount >= effectiveLimit) {
-                                        break;
-                                    }
                                 }
                             }
                         }
@@ -821,6 +827,7 @@ public class XrefCallGraphService {
             if (!callees.isEmpty()) {
                 callGraph.put(functionKey, callees);
             }
+            if (edgesTruncated) break;
         }
 
         var gaps = new CallSiteGaps();
@@ -833,6 +840,7 @@ public class XrefCallGraphService {
             result.put("edge_count", addressEdges != null ? addressEdges.size() : 0);
             result.put("caller_count", callGraph.size());
             result.put("edges", addressEdges != null ? addressEdges : List.of());
+            result.put("edges_truncated", edgesTruncated);
             return gaps.attach(Response.ok(result));
         } else if ("dot".equals(format)) {
             sb.append("digraph CallGraph {\n");
@@ -850,6 +858,7 @@ public class XrefCallGraphService {
             out.put("format", "dot");
             out.put("diagram", sb.toString());
             out.put("count", callGraph.size());
+            out.put("edges_truncated", edgesTruncated);
             return gaps.attach(Response.ok(out));
         } else if ("mermaid".equals(format)) {
             sb.append("graph TD\n");
@@ -864,6 +873,7 @@ public class XrefCallGraphService {
             out.put("format", "mermaid");
             out.put("diagram", sb.toString());
             out.put("count", callGraph.size());
+            out.put("edges_truncated", edgesTruncated);
             return gaps.attach(Response.ok(out));
         } else if ("adjacency".equals(format)) {
             Map<String, Object> adjacency = new LinkedHashMap<>();
@@ -874,6 +884,7 @@ public class XrefCallGraphService {
             out.put("format", "adjacency");
             out.put("adjacency", adjacency);
             out.put("count", adjacency.size());
+            out.put("edges_truncated", edgesTruncated);
             return gaps.attach(Response.ok(out));
         } else { // Default "edges" format
             List<Map<String, Object>> edges = new ArrayList<>();
@@ -889,6 +900,7 @@ public class XrefCallGraphService {
             out.put("format", "edges");
             out.put("edges", edges);
             out.put("count", edges.size());
+            out.put("edges_truncated", edgesTruncated);
             return gaps.attach(Response.ok(out));
         }
     }

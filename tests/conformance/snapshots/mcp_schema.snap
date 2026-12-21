@@ -3223,7 +3223,7 @@
       "params": [
         {
           "default": "edges",
-          "description": "Output format: edges (text), adjacency, dot, mermaid, json_edges (address-based JSON for automation)",
+          "description": "Output format: edges, adjacency, dot, mermaid, json_edges or unresolved_calls (page executable calls without an owning function)",
           "name": "format",
           "required": false,
           "source": "query",
@@ -3231,7 +3231,7 @@
         },
         {
           "default": "1000",
-          "description": "Max edges to return. 0 = unlimited.",
+          "description": "Max edges (0 = unlimited). For unresolved_calls use 1..1000.",
           "name": "limit",
           "required": false,
           "source": "query",
@@ -3240,6 +3240,14 @@
         {
           "default": "",
           "name": "program",
+          "required": false,
+          "source": "query",
+          "type": "string"
+        },
+        {
+          "default": "",
+          "description": "For unresolved_calls only. Pass next_cursor on the unchanged program until complete=true, even after an empty page.",
+          "name": "cursor",
           "required": false,
           "source": "query",
           "type": "string"

@@ -54,6 +54,68 @@ public class CallSiteRecoveryTest {
         return (Map<?,?>)((Response.Ok)response).data();
     }
 
+    private void call(int from, int to) {
+        p.getReferenceManager().addMemoryReference(b.addr("0x" + Integer.toHexString(from)),
+            b.addr("0x" + Integer.toHexString(to)), ghidra.program.model.symbol.RefType.COMPUTED_CALL,
+            SourceType.ANALYSIS, 0);
+    }
+
+    @Test public void resumeBeyondSampleLimitEvenWithinOneSite() throws Exception {
+        b.withTransaction(() -> {
+            for (int i = 0; i < 128; i++) call(0x1000 + i, 0x1100);
+            call(0x107f, 0x1110);
+            call(0x1100, 0x1110); // Already owned by a function.
+            call(0x1200, 0x1100);
+        });
+        assertEquals(true, ok(graph.getFullCallGraph("edges", 1, "")).get("unresolved_calls_truncated"));
+        var first = ok(graph.getFullCallGraph("unresolved_calls", 128, "", ""));
+        assertEquals(128, ((java.util.List<?>)first.get("unresolved_calls")).size());
+        assertEquals(false, first.get("complete"));
+        String cursor = (String)first.get("next_cursor");
+        var last = ok(graph.getFullCallGraph("unresolved_calls", 2, "", cursor));
+        assertEquals(true, last.get("complete"));
+        assertFalse(last.containsKey("next_cursor"));
+        var rows = (java.util.List<?>)last.get("unresolved_calls");
+        assertEquals(2, rows.size());
+        assertEquals("0000107f", ((Map<?,?>)rows.getFirst()).get("call_site"));
+        assertEquals("00001110", ((Map<?,?>)rows.getFirst()).get("target_address"));
+        assertEquals("00001200", ((Map<?,?>)rows.getLast()).get("call_site"));
+        b.withTransaction(() -> call(0x1201, 0x1100));
+        assertTrue(graph.getFullCallGraph("unresolved_calls", 2, "", cursor) instanceof Response.Err);
+    }
+
+    @Test public void emptyBudgetPageResumesAndInvalidRequestsFailClosed() throws Exception {
+        b.withTransaction(() -> {
+            call(0x1100, 0x1110);
+            call(0x1200, 0x1100);
+        });
+        var empty = ok(CallSiteGaps.page(p, 1, "", 1));
+        assertEquals(false, empty.get("complete"));
+        assertEquals(java.util.List.of(), empty.get("unresolved_calls"));
+        String cursor = (String)empty.get("next_cursor");
+        var rest = ok(CallSiteGaps.page(p, 1, cursor, 1));
+        assertEquals(true, rest.get("complete"));
+        assertTrue(rest.get("unresolved_calls").toString().contains("1200"));
+        assertTrue(graph.getFullCallGraph("edges", 1, "", cursor) instanceof Response.Err);
+        assertTrue(graph.getFullCallGraph("unresolved_calls", 1, "", "bad") instanceof Response.Err);
+        assertTrue(graph.getFullCallGraph("unresolved_calls", 0, "", "") instanceof Response.Err);
+        assertTrue(graph.getFullCallGraph("unresolved_calls", 1001, "", "") instanceof Response.Err);
+    }
+
+    @Test public void graphEdgeLimitOnlyTruncatesOnAnotherDistinctEdge() throws Exception {
+        b.setBytes("0x1000", "e8 fb 00 00 00 e8 f6 00 00 00 c3");
+        b.disassemble("0x1000", 11);
+        b.createFunction("0x1000");
+        assertEquals(false, ok(graph.getFullCallGraph("json_edges", 1, "")).get("edges_truncated"));
+        b.setBytes("0x1200", "e8 fb fe ff ff c3");
+        b.disassemble("0x1200", 6);
+        b.createFunction("0x1200");
+        for (String format : java.util.List.of("json_edges", "edges", "dot", "mermaid", "adjacency")) {
+            assertEquals(true, ok(graph.getFullCallGraph(format, 1, "")).get("edges_truncated"));
+            assertEquals(false, ok(graph.getFullCallGraph(format, 2, "")).get("edges_truncated"));
+        }
+    }
+
     private void fragment() throws Exception {
         b.setBytes("0x1000", "90 e8 fa 00 00 00 c3");
         b.disassemble("0x1000", 7);

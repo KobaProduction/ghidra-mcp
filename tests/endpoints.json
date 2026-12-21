@@ -1470,7 +1470,8 @@
       "params": [
         "format",
         "limit",
-        "program"
+        "program",
+        "cursor"
       ],
       "description": "Get full call graph"
     },
