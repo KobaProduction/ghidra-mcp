@@ -1,7 +1,7 @@
 {
   "version": "7.0.0",
   "description": "GhidraMCP REST API Endpoint Specification",
-  "total_endpoints": 289,
+  "total_endpoints": 290,
   "categories": {
     "listing": "List program data",
     "getter": "Get specific data",
@@ -2499,6 +2499,16 @@
         "strict_mode"
       ],
       "description": "Rename function by name"
+    },
+    {
+      "path": "/rename_project",
+      "method": "POST",
+      "category": "headless",
+      "params": [
+        "projectPath",
+        "newName"
+      ],
+      "description": "Rename a closed local project in the same directory without overwriting existing files."
     },
     {
       "path": "/rename_symbol",

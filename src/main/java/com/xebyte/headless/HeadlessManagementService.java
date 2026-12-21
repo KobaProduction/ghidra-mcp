@@ -353,6 +353,27 @@ public class HeadlessManagementService {
     // Project management
     // ========================================================================
 
+    @McpTool(path = "/rename_project", method = "POST",
+            description = "Rename a closed local project in the same directory without overwriting existing files.",
+            category = "headless")
+    public Response renameProject(
+            @Param(value = "projectPath", source = ParamSource.BODY) String projectPath,
+            @Param(value = "newName", source = ParamSource.BODY) String newName) {
+        SecurityConfig security = SecurityConfig.getInstance();
+        if (programProvider.hasProject() || security.getProjectRoot() == null) {
+            return Response.err("Rename requires an idle worker and configured project root");
+        }
+        if (projectPath == null || newName == null || security.resolveWithinProjectRoot(projectPath) == null) {
+            return Response.err("Invalid project path or name");
+        }
+        try {
+            Path path = ProjectRename.rename(Path.of(security.getProjectRoot()), Path.of(projectPath), newName);
+            return Response.ok(JsonHelper.mapOf("success", true, "name", newName, "project_path", path.toString()));
+        } catch (java.io.IOException | IllegalArgumentException e) {
+            return Response.err("Project rename failed: " + e.getMessage());
+        }
+    }
+
     @McpTool(path = "/create_project", method = "POST",
             description = "Create and open a local Ghidra project. Shared Ghidra Server credentials are not required.",
             category = "headless")

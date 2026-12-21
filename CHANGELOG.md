@@ -2,6 +2,11 @@
 
 Complete version history for the Ghidra MCP Server project.
 
+## Headless project management
+
+- Added `rename_project(projectPath, newName)` for closed projects under the configured root.
+  It keeps the parent directory and project contents, takes both Ghidra locks and refuses collisions.
+
 ## Headless firmware linking
 
 - Prepare target evidence on a bounded worker pool and share one source scan across up to 32 targets. Validate all identities before the single source transaction. Return ordered receipts for independent verification after reopen. Existing single-pair endpoints remain supported.

@@ -66,6 +66,25 @@ public class LiveEngineTest {
             invoke(engine,"close_project","{}");
             invoke(engine,"open_project",new Gson().toJson(Map.of("path",projects.resolve(name+".gpr").toString())));
             assertEquals(before,invoke(engine,"list_project_files",folder));
+            JsonObject rename = new Gson().toJsonTree(Map.of(
+                    "projectPath",projects.resolve(name+".gpr").toString(),"newName","test-renamed")).getAsJsonObject();
+            assertTrue(engine.call("rename_project",rename).get("isError").getAsBoolean());
+            Path sample = Files.write(artifacts.resolve("preserved.bin"),new byte[]{1,2,3,4});
+            invoke(engine,"load_program",new Gson().toJson(Map.of("file",sample.toString(),"language","x86:LE:32:default")));
+            invoke(engine,"save_all_programs","{}");
+            invoke(engine,"close_project","{}");
+            Path collision = Files.createDirectory(projects.resolve("test-renamed.rep"));
+            assertTrue(engine.call("rename_project",rename).get("isError").getAsBoolean());
+            assertTrue(Files.isRegularFile(projects.resolve(name+".gpr")));
+            Files.delete(collision);
+            JsonObject renamed = invoke(engine,"rename_project",rename.toString()).getAsJsonObject();
+            assertEquals(projects.resolve("test-renamed.gpr").toString(),renamed.get("project_path").getAsString());
+            assertFalse(Files.exists(projects.resolve(name+".rep")));
+            assertFalse(Files.exists(projects.resolve(name+".gpr")));
+            invoke(engine,"open_project",new Gson().toJson(Map.of("path",renamed.get("project_path").getAsString())));
+            JsonObject reopened = invoke(engine,"list_project_files",folder).getAsJsonObject();
+            assertEquals("test-renamed",reopened.get("project_name").getAsString());
+            assertEquals("preserved.bin",reopened.getAsJsonArray("files").get(0).getAsJsonObject().get("name").getAsString());
             invoke(engine,"close_project","{}");
         } finally {
             worker.destroy();
