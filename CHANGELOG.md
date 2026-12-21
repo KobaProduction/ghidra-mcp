@@ -9,6 +9,9 @@ Complete version history for the Ghidra MCP Server project.
 
 ## Headless firmware linking
 
+- Walk every aligned child in a decompressed UEFI section stream in the packaged firmware extension.
+  Verify both RAW-first and PE-first layouts during image assembly.
+
 - Prepare target evidence on a bounded worker pool and share one source scan across up to 32 targets. Validate all identities before the single source transaction. Return ordered receipts for independent verification after reopen. Existing single-pair endpoints remain supported.
 
 ## Java-only engine distribution

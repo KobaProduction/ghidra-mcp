@@ -36,6 +36,7 @@ RUN unzip -q ghidra.zip && \
     rm ghidra.zip && \
     mv ghidra_* ghidra
 
+COPY patches/ghidra-firmware-utils/compressed-section-stream.patch /tmp/compressed-section-stream.patch
 # Build the pinned upstream PC firmware extension against this exact Ghidra.
 # Includes its native EFI decompressor, GUID database and EDK II archives.
 RUN set -eux; \
@@ -46,6 +47,7 @@ RUN set -eux; \
     echo "${FW_SHA}  /tmp/firmware-utils.tar.gz" | sha256sum -c -; \
     tar -xzf /tmp/firmware-utils.tar.gz -C /tmp/ghidra-firmware-utils --strip-components=1; \
     cd /tmp/ghidra-firmware-utils; \
+    patch --batch --fuzz=0 -p1 < /tmp/compressed-section-stream.patch; \
     GHIDRA_INSTALL_DIR=/opt/ghidra ./gradlew --no-daemon buildExtension; \
     unzip -q dist/*_ghidra-firmware-utils.zip -d /opt/ghidra/Ghidra/Extensions; \
     test -s /opt/ghidra/Ghidra/Extensions/ghidra-firmware-utils/lib/ghidra-firmware-utils.jar; \

@@ -61,6 +61,12 @@ public class FirmwareContainerInventoryTest {
         }
     }
 
+    @Test public void compressedSectionsIncludeAlignedSiblings() throws Exception {
+        initializeGhidra();
+        FirmwareAutoSmoke.checkSectionStream(temp.getRoot().toPath(), true);
+        FirmwareAutoSmoke.checkSectionStream(temp.getRoot().toPath(), false);
+    }
+
     @Test public void actualNativeFvEnumerationAndDigest() throws Exception {
         initializeGhidra();
         byte[] image = fixture();

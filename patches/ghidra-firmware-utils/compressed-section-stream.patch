@@ -1,0 +1,33 @@
+--- a/src/main/java/firmware/uefi_fv/FFSCompressedSection.java
++++ b/src/main/java/firmware/uefi_fv/FFSCompressedSection.java
+@@ -115,3 +115,27 @@
+-		// Add the uncompressed section to the FS as a file.
+-		BinaryReader sectionReader = new BinaryReader(new ByteArrayProvider(uncompressedData), true);
+-		FFSSection section = FFSSectionFactory.parseSection(sectionReader, fsih, fileImpl);
++		// EFI compression wraps a section stream. Each child starts on a four-byte
++		// boundary relative to the decompressed bytes, independent of the outer FV.
++		if (uncompressedData.length != uncompressedSize || uncompressedSize < 4) {
++			throw new IOException("Invalid decompressed FFS stream length");
++		}
++		BinaryReader children = new BinaryReader(new ByteArrayProvider(uncompressedData), true);
++		long offset = 0;
++		while (offset < uncompressedSize) {
++			long remaining = uncompressedSize - offset;
++			if (remaining < 4) {
++				throw new IOException("Truncated nested FFS header");
++			}
++			long size = children.readInt(offset) & 0x00ffffff;
++			boolean extended = size == 0x00ffffff;
++			if (extended) {
++				if (remaining < 8) {
++					throw new IOException("Truncated extended FFS header");
++				}
++				size = Integer.toUnsignedLong(children.readInt(offset + 4));
++			}
++			if (size < (extended ? 8 : 4) || size > remaining) {
++				throw new IOException("Invalid nested FFS section length");
++			}
++			children.setPointerIndex(offset);
++			FFSSectionFactory.parseSection(children, fsih, fileImpl);
++			offset = (offset + size + 3) & ~3L;
++		}

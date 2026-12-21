@@ -68,7 +68,35 @@ public final class FirmwareAutoSmoke {
         if (!valid) throw new AssertionError(message);
     }
 
+    // Exercise the same child parser as EFI/Tiano without requiring a compressor.
+    // RAW is deliberately unaligned. The PE can follow it or precede it.
+    static void checkSectionStream(Path root, boolean rawFirst) throws Exception {
+        byte[] pe = pe32Fixture();
+        int rawSize = 5;
+        int peSize = 4 + pe.length;
+        int streamSize = peSize + (rawFirst ? 8 : rawSize);
+        var body = ByteBuffer.allocate(5 + streamSize).order(ByteOrder.LITTLE_ENDIAN);
+        body.putInt(streamSize).put((byte)0);
+        if (rawFirst) body.putInt(0x19000000 | rawSize).putInt(0x55);
+        body.putInt(0x10000000 | peSize).put(pe);
+        if (!rawFirst) body.putInt(0x19000000 | rawSize).put((byte)0x55);
+        byte[] image = fixture(body.array(), 1);
+        Path file = Files.write(root.resolve("test-children-" + rawFirst + ".fv"), image);
+        var digest = MessageDigest.getInstance("SHA-256");
+        String sha = HexFormat.of().formatHex(digest.digest(image));
+        var snapshot = FirmwareContainerInventory.prepare(file.toFile(), sha);
+        String expected = HexFormat.of().formatHex(digest.digest(pe));
+        var sections = (List<?>) snapshot.inventory().get("sections");
+        require(sections.stream().map(s -> (Map<?, ?>)s)
+                .filter(row -> expected.equals(row.get("sha256"))
+                        && "PE32 Image Section".equals(row.get("section_type"))
+                        && "native_executable_section_candidate".equals(row.get("kind"))).count() == 1,
+                "Missing or duplicate PE in encapsulated section stream");
+    }
+
     private static void check(Path root) throws Exception {
+        checkSectionStream(root, true);
+        checkSectionStream(root, false);
         byte[] pe=pe32Fixture();
         var b=ByteBuffer.wrap(pe).order(ByteOrder.LITTLE_ENDIAN);
         b.putInt(0x180,0x200);
