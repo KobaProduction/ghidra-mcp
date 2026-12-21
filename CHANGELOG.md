@@ -7,7 +7,7 @@ Complete version history for the Ghidra MCP Server project.
 - Return bounded `unresolved_calls` alongside graph edges when a call has no
   containing function. Function listings now follow the native body ranges.
 - Add `recover_call_site` with read-only preview and transactional, single-body
-  recovery. Optional x86 realignment requires a proven fall-through, a short
+  recovery. Optional x86 realignment requires proven fall-through or direct branches, a short
   unprotected decode window and a verified native path to the specified call.
   Pass up to eight comma-separated starts to repair gaps in the same function
   atomically. Only automatic conflicting-instruction errors can be retired.

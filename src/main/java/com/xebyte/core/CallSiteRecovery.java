@@ -123,7 +123,9 @@ final class CallSiteRecovery {
                 var current = p.getReferenceManager().getReference(ref.getFromAddress(),
                     ref.getToAddress(), ref.getOperandIndex());
                 require(current != null && current.getReferenceType().equals(ref.getReferenceType())
-                    && current.getSource() == ref.getSource(), "Lost incoming data reference");
+                    && current.getSource() == ref.getSource(), "Lost incoming reference");
+                if (ref.getReferenceType().isJump()) require(ownedJump(p, caller, current)
+                    && p.getListing().getInstructionAt(current.getToAddress()) != null, "Lost branch boundary");
             }
         }
         AddressSetView body = checkedBody(p, entry, site, caller);
@@ -182,23 +184,41 @@ final class CallSiteRecovery {
         return body;
     }
 
-    // Optional realignment only from a proved fall-through to an existing instruction boundary.
+    // Require a native jump from this same function to an exact decoded boundary.
+    private static boolean ownedJump(Program p, Function caller, Reference ref) {
+        if (!ref.getReferenceType().isJump() || ref.getReferenceType().isComputed()
+                || !caller.getBody().contains(ref.getFromAddress())) return false;
+        Instruction from = p.getListing().getInstructionAt(ref.getFromAddress());
+        if (from == null || from.getFlowOverride() != FlowOverride.NONE
+                || !from.getFlowType().isJump() || from.getFlowType().isComputed()) return false;
+        Address[] targets = from.getDefaultFlows();
+        return targets.length == 1 && targets[0].equals(ref.getToAddress());
+    }
+
+    // Only from a proved fall-through or direct branch to an existing instruction boundary.
     // The native decoder must see straight-line flow across the entire small replacement.
     private static AddressSet decodeWindow(Program p, Function caller, Address start,
                                             Address site, List<Bookmark> diagnostics,
                                             List<Reference> preserved, Map<Address,Address> calls) throws Exception {
         var listing = p.getListing();
         var prev = listing.getInstructionBefore(start);
-        require(caller != null && prev != null && caller.getBody().contains(prev.getAddress())
+        require(caller != null && listing.getInstructionContaining(start) == null
+            && start.getAddressSpace().equals(site.getAddressSpace()) && start.compareTo(site) < 0,
+            "Expected an undefined gap before this call");
+        boolean fall = prev != null && caller.getBody().contains(prev.getAddress())
             && start.equals(prev.getFallThrough()) && start.equals(prev.getMaxAddress().next())
-            && prev.getFlowOverride() == FlowOverride.NONE && !prev.isFallThroughOverridden()
-            && listing.getInstructionContaining(start) == null && start.compareTo(site) < 0
-            && start.getAddressSpace().equals(site.getAddressSpace()), "Unproven fall-through");
+            && prev.getFlowOverride() == FlowOverride.NONE && !prev.isFallThroughOverridden();
+        boolean jump = false;
+        var entries = p.getReferenceManager().getReferencesTo(start);
+        while (entries.hasNext()) jump |= ownedJump(p, caller, entries.next());
+        require(fall || jump, "Unproven control flow into gap");
         require(p.getLanguage().getProcessor().toString().equalsIgnoreCase("x86"),
             "Realignment requires x86");
         var decoder = new PseudoDisassembler(p);
+        Set<Address> boundaries = new HashSet<>();
         Address cursor = start;
         while (listing.getInstructionAt(cursor) == null) {
+            boundaries.add(cursor);
             var next = decoder.disassemble(cursor);
             require(next != null && next.getFallThrough() != null, "Ambiguous decode");
             if (next.getFlowType() == RefType.UNCONDITIONAL_CALL) {
@@ -212,8 +232,15 @@ final class CallSiteRecovery {
                 && cursor.compareTo(site) <= 0, "No local resynchronization");
         }
         AddressSet patch = new AddressSet(start, cursor.previous());
-        require(!p.getFunctionManager().getFunctionsOverlapping(patch).hasNext()
-            && p.getMemory().getExecuteSet().contains(patch)
+        boolean overlapsCaller = false;
+        var owners = p.getFunctionManager().getFunctionsOverlapping(patch);
+        while (owners.hasNext()) {
+            require(jump && owners.next().equals(caller) && !patch.contains(caller.getEntryPoint()),
+                "Protected function");
+            overlapsCaller = true;
+        }
+        boolean verifiedConflict = false;
+        require(p.getMemory().getExecuteSet().contains(patch)
             && p.getMemory().getLoadedAndInitializedAddressSet().contains(patch),
             "Protected memory");
         for (Address a : patch.getAddresses(true)) {
@@ -235,8 +262,12 @@ final class CallSiteRecovery {
             var inbound = p.getReferenceManager().getReferencesTo(a);
             while (inbound.hasNext()) {
                 var ref = inbound.next();
-                if (!patch.contains(ref.getFromAddress()) && ref.getReferenceType() == RefType.DATA
+                boolean branch = boundaries.contains(a) && ownedJump(p, caller, ref);
+                if (!patch.contains(ref.getFromAddress()) && (ref.getReferenceType() == RefType.DATA || branch)
                         && (ref.getSource() == SourceType.ANALYSIS || ref.getSource() == SourceType.DEFAULT)) {
+                    var existing = listing.getInstructionContaining(a);
+                    if (branch && existing != null && caller.getBody().contains(existing.getAddress())
+                            && !existing.getAddress().equals(a)) verifiedConflict = true;
                     preserved.add(ref);
                 } else require(patch.contains(ref.getFromAddress()) && ref.getSource() == SourceType.DEFAULT,
                     "Incoming reference to replaced bytes");
@@ -248,6 +279,7 @@ final class CallSiteRecovery {
             require(old == null || (old.getFlowOverride() == FlowOverride.NONE
                 && !old.isFallThroughOverridden() && !old.isLengthOverridden()), "Instruction override");
         }
+        require(!overlapsCaller || verifiedConflict, "No verified conflicting branch inside caller");
         return patch;
     }
 }

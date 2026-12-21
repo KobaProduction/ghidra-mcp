@@ -281,7 +281,7 @@ public class AnalysisService {
     }
 
     @McpTool(path = "/recover_call_site", method = "POST", category = "analysis",
-            description = "Preview one orphan direct call by call_site and exact caller_entry. Optional repair_start lists up to eight comma-separated proven fall-through gaps in this caller. Set dry_run=false only after review. No program-wide analysis or save.")
+            description = "Preview one orphan direct call by call_site and exact caller_entry. Optional repair_start lists up to eight comma-separated gaps proven by fall-through or direct jumps in this caller. Set dry_run=false only after review. No program-wide analysis or save.")
     public Response recoverCallSite(
             @Param(value = "call_site", source = ParamSource.BODY, paramType = "address") String site,
             @Param(value = "caller_entry", source = ParamSource.BODY, paramType = "address") String entry,

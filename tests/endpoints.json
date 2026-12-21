@@ -2361,7 +2361,7 @@
         "dry_run",
         "program"
       ],
-      "description": "Preview one orphan direct call by call_site and exact caller_entry. Optional repair_start lists up to eight comma-separated proven fall-through gaps in this caller. Set dry_run=false only after review. No program-wide analysis or save."
+      "description": "Preview one orphan direct call by call_site and exact caller_entry. Optional repair_start lists up to eight comma-separated gaps proven by fall-through or direct jumps in this caller. Set dry_run=false only after review. No program-wide analysis or save."
     },
     {
       "path": "/recover_direct_call_functions",

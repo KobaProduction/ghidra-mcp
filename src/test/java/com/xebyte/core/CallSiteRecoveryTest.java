@@ -163,6 +163,33 @@ public class CallSiteRecoveryTest {
         assertEquals("CALL", p.getListing().getInstructionAt(b.addr("0x1001")).getMnemonicString());
     }
 
+    private void splitJump(boolean aligned) throws Exception {
+        b.setBytes("0x1000", "75 02 eb " + (aligned ? "05" : "04") +
+            " 0d 00 20 00 00 50 53 90 e8 ef 00 00 00 c3");
+        b.disassemble("0x1000", 4);
+        b.disassemble("0x1005", 2);
+        b.disassemble("0x1008", 10);
+        try (var tx = p.openTransaction("seed conflict")) {
+            var partial = new AddressSet(b.addr("0x1000"), b.addr("0x1003"));
+            partial.add(b.addr("0x1008"), b.addr("0x100a"));
+            p.getFunctionManager().createFunction(null, b.addr("0x1000"), partial, SourceType.ANALYSIS);
+        }
+    }
+
+    @Test public void sameCallerJumpsConfirmBothNewBoundaries() throws Exception {
+        splitJump(true);
+        assertEquals("extended", ok(recovery.recoverCallSite("0x100c","0x1000","0x1004",false,"")).get("state"));
+        assertEquals("OR", p.getListing().getInstructionAt(b.addr("0x1004")).getMnemonicString());
+        assertEquals("PUSH", p.getListing().getInstructionAt(b.addr("0x1009")).getMnemonicString());
+        assertNotNull(p.getFunctionManager().getFunctionContaining(b.addr("0x100c")));
+    }
+
+    @Test public void rejectsJumpToInteriorOfNewInstruction() throws Exception {
+        splitJump(false);
+        assertTrue(recovery.recoverCallSite("0x100c","0x1000","0x1004",false,"") instanceof Response.Err);
+        assertNull(p.getListing().getInstructionAt(b.addr("0x1004")));
+    }
+
     @Test public void rejectsUserBookmarksAndRepeatedWindows() throws Exception {
         shifted(true);
         assertTrue(recovery.recoverCallSite("0x1008","0x1000","1001,1001",false,"") instanceof Response.Err);
