@@ -17,10 +17,33 @@ import java.util.List;
 import static org.junit.Assert.*;
 
 public class FirmwareServiceEvidenceTest {
-    @Test public void scanReportsTheTriggeringBudget() {
-        assertNull(FirmwareServiceEvidence.scanLimit(250_000, 99L, 100L));
-        assertEquals("service_time_limit", FirmwareServiceEvidence.scanLimit(1, 100L, 100L));
-        assertEquals("service_item_limit", FirmwareServiceEvidence.scanLimit(250_001, 99L, 100L));
+    @Test public void scanContinuesBeyondTheFormerFunctionLimit() throws Exception {
+        var project=GhidraProject.createProject(temp.getRoot().getAbsolutePath(),"test-large-service-scan",false);
+        var builder=new ProgramBuilder("many-calls",ProgramBuilder._X64,"gcc",null);
+        try {
+            var p=builder.getProgram();
+            int candidates=513;
+            var text=builder.createMemory(".text","0x1000",candidates*4);
+            builder.withTransaction(()->{
+                text.setExecute(true);
+                p.setExecutableSHA256("b".repeat(64));
+            });
+            for (int i=0;i<candidates;i++) {
+                String at="0x"+Integer.toHexString(0x1000+i*4);
+                builder.setBytes(at,"ff d0 c3");
+                builder.disassemble(at,3);
+                builder.createFunction(at);
+            }
+            project.getRootFolder().createFile("many-calls",p,TaskMonitor.DUMMY);
+            var result=FirmwareServiceEvidence.analyze(p,SCOPE,true);
+            assertEquals(result.toString(),true,result.get("complete"));
+            assertEquals(candidates,result.get("decompiled_functions"));
+            assertEquals(0,result.get("decompile_failures"));
+            assertEquals(false,result.get("persisted"));
+        } finally {
+            builder.dispose();
+            project.close();
+        }
     }
 
     @Rule public TemporaryFolder temp=new TemporaryFolder();

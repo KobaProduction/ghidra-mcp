@@ -17,6 +17,7 @@ import ghidra.program.model.scalar.Scalar;
 import ghidra.program.model.symbol.SourceType;
 import ghidra.util.task.TaskMonitor;
 
+import java.lang.ref.SoftReference;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -34,8 +35,6 @@ import java.util.concurrent.TimeUnit;
  * execution or an interface method target from a GUID coincidence. */
 final class FirmwareServiceEvidence {
     private static final String PREFIX = "BriareusFirmwareServices.v1.";
-    private static final int MAX_FUNCTIONS = 512;
-    private static final int MAX_ITEMS = 250_000;
     private static final int MAX_ROWS = 2048;
     private static final int MAX_DESCRIPTORS = 16;
     private static final int MAX_RECORD_BYTES = 16 * 1024;
@@ -944,10 +943,10 @@ final class FirmwareServiceEvidence {
         if(standard!=null)row.put("standard_interface_contract",standard);
     }
 
-    private static boolean hasRelevantCall(Program p,Function f,int[] budget) {
+    private static boolean hasRelevantCall(Program p,Function f,long deadline) {
         var it=p.getListing().getInstructions(f.getBody(),true);
         while (it.hasNext()) {
-            if (++budget[0]>MAX_ITEMS) return false;
+            if (expired(deadline)) return false;
             var instruction=it.next();
             if (!instruction.getFlowType().isCall()) continue;
             if (instruction.getFlowType().isComputed()) return true;
@@ -1055,16 +1054,14 @@ final class FirmwareServiceEvidence {
         return result;
     }
 
-    static String scanLimit(int items, long now, long deadline) {
-        if (items > MAX_ITEMS) return "service_item_limit";
-        return now - deadline >= 0 ? "service_time_limit" : null;
+    private static boolean expired(long deadline) {
+        return System.nanoTime()-deadline>=0;
     }
 
     static Map<String,Object> analyze(Program p,String scope,boolean dryRun) throws Exception {
         String key=name(scope);
         var identity=FirmwareGuidRelations.identity(p);
         Map<Address,String> rows=new TreeMap<>();
-        int[] scanned={0};
         Map<String,Integer> diagnostics=new TreeMap<>();
         var entry=FirmwareUefiTypes.run(p,true);
         boolean verifiedPei=entry.get("complete")==Boolean.TRUE && entry.get("evidence") instanceof Map<?,?> e &&
@@ -1080,17 +1077,15 @@ final class FirmwareServiceEvidence {
             if (!decompiler.openProgram(p)) throw new IllegalStateException("Native decompiler initialization failed");
             var wrappers=new TreeMap<Address,Forwarder>();
             var callers=new TreeMap<Address,Function>();
-            // Discover wrappers first. Defer large PEI functions to the caller
-            // pass so their decompiler graphs never have to be cached. For a
-            // short candidate that is also a caller, retain only the direct
-            // calls until all wrapper signatures are known.
-            var pending=new TreeMap<Address,List<PcodeOp>>();
+            // PcodeOp can retain the complete decompiler graph. Reuse short PEI callers
+            // opportunistically, but allow GC to reclaim them before the second pass.
+            var pending=new TreeMap<Address,SoftReference<List<PcodeOp>>>();
             for (int pass=0;pass<2 && limitReason==null;pass++) {
               if (pass==1) {
                 for (Address target:wrappers.keySet()) {
                     var refs=p.getReferenceManager().getReferencesTo(target);
                     while (refs.hasNext()) {
-                        if ((limitReason=scanLimit(++scanned[0],System.nanoTime(),deadline))!=null) break;
+                        if (expired(deadline)) {limitReason="service_time_limit";break;}
                         var ref=refs.next();
                         if (!ref.getReferenceType().isCall()) continue;
                         var parent=p.getFunctionManager().getFunctionContaining(ref.getFromAddress());
@@ -1102,24 +1097,23 @@ final class FirmwareServiceEvidence {
               }
               Iterable<Function> functions=pass==0?p.getFunctionManager().getFunctions(true):callers.values();
               for (Function f:functions) {
-                if ((limitReason=scanLimit(++scanned[0],System.nanoTime(),deadline))!=null) break;
-                boolean relevant=pass==1 || hasRelevantCall(p,f,scanned);
-                if (scanned[0]>MAX_ITEMS) {limitReason="service_item_limit";break;}
+                if (expired(deadline)) {limitReason="service_time_limit";break;}
+                boolean relevant=pass==1 || hasRelevantCall(p,f,deadline);
+                if (expired(deadline)) {limitReason="service_time_limit";break;}
                 if (!relevant) continue;
                 Address entryPoint=f.getEntryPoint();
                 if (pass==0 && verifiedPei && !possibleForwarder(f)) {
-                    if (decompiled+callers.size()>=MAX_FUNCTIONS) {limitReason="service_function_limit";break;}
                     callers.put(entryPoint,f);
                     continue;
                 }
-                List<PcodeOp> prior=pass==1 ? pending.remove(entryPoint) : null;
+                var cached=pass==1 ? pending.remove(entryPoint) : null;
+                var prior=cached==null ? null : cached.get();
+                List<PcodeOp> directCalls=pass==0 && verifiedPei ? new ArrayList<>() : null;
                 java.util.Iterator<? extends PcodeOp> ops;
                 if (prior!=null) {
                     ops=prior.iterator();
                     diagnostics.merge("reused_wrapper_callers",1,Integer::sum);
                 } else {
-                    if (decompiled>=MAX_FUNCTIONS) {limitReason="service_function_limit";break;}
-                    if (pass==0 && verifiedPei) pending.put(entryPoint,new ArrayList<>());
                     decompiled++;
                     int seconds=(int)Math.max(1,Math.min(5,TimeUnit.NANOSECONDS.toSeconds(deadline-System.nanoTime())));
                     var result=decompiler.decompileFunction(f,seconds,TaskMonitor.DUMMY);
@@ -1130,15 +1124,16 @@ final class FirmwareServiceEvidence {
                     ops=result.getHighFunction().getPcodeOps();
                 }
                 while(ops.hasNext()) {
-                    if ((limitReason=scanLimit(++scanned[0],System.nanoTime(),deadline))!=null) break;
+                    if (expired(deadline)) {limitReason="service_time_limit";break;}
                     PcodeOp op=ops.next();
-                    if (pass==0 && verifiedPei && op.getOpcode()==PcodeOp.CALL) {
+                    if (directCalls!=null && op.getOpcode()==PcodeOp.CALL) {
                         var callee=p.getFunctionManager().getFunctionAt(op.getInput(0).getAddress());
-                        if (callee!=null && possibleForwarder(callee)) pending.get(entryPoint).add(op);
+                        if (callee!=null && possibleForwarder(callee)) directCalls.add(op);
                     }
                     var observations=pass==1 ? forwarded(p,f,op,wrappers,diagnostics) :
                         List.<Map<String,Object>>of();
-                    if (prior==null && observations.isEmpty())
+                    // Replayed callers already contributed their direct observations.
+                    if (cached==null && observations.isEmpty())
                         observations=observations(p,f,op,diagnostics,verifiedPei,verifiedBoot,wrappers);
                     if(observations.isEmpty())continue;
                     Address call=op.getSeqnum().getTarget();
@@ -1171,9 +1166,11 @@ final class FirmwareServiceEvidence {
                     rows.put(call,text);
                 }
                 if (limitReason!=null) break;
+                if (directCalls!=null) pending.put(entryPoint,new SoftReference<>(directCalls));
               }
             }
         } finally { decompiler.dispose(); }
+        if (limitReason==null && expired(deadline)) limitReason="service_time_limit";
         boolean bounded=limitReason!=null;
         boolean complete=!bounded && failures==0;
         Snapshot next=snapshot(rows);

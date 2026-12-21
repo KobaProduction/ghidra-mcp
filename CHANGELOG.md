@@ -2,6 +2,12 @@
 
 Complete version history for the Ghidra MCP Server project.
 
+## Firmware service analysis
+
+- Scan candidates within the request deadline without fixed function or instruction
+  counts. Reclaimable PEI call data can be regenerated during wrapper resolution.
+  Incomplete scans still preserve the last verified service evidence.
+
 ## UEFI entry signatures
 
 - Recognize an x64 system table read at a verified EFI image entry or in
