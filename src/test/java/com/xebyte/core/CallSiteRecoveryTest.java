@@ -130,6 +130,48 @@ public class CallSiteRecoveryTest {
         assertNull(p.getFunctionManager().getFunctionContaining(b.addr("0x1008")));
     }
 
+    @Test public void repairsTwoExplicitWindowsAtomicallyAndPreservesEvidence() throws Exception {
+        b.setBytes("0x1000", "90 e8 fa 00 00 00 90 69 c0 14 90 90 90 90 e8 ed 00 00 00 c3");
+        b.disassemble("0x1000", 1, false);
+        b.disassemble("0x1006", 1, false);
+        b.disassemble("0x100a", 10);
+        var marks = p.getBookmarkManager();
+        var refs = p.getReferenceManager();
+        try (var tx = p.openTransaction("seed gaps")) {
+            var partial = new AddressSet(b.addr("0x1000"));
+            partial.add(b.addr("0x1006"));
+            p.getFunctionManager().createFunction(null, b.addr("0x1000"), partial, SourceType.ANALYSIS);
+            marks.setBookmark(b.addr("0x1007"), BookmarkType.ERROR, "Bad Instruction",
+                "Failed to disassemble at " + b.addr("0x1007") + " due to conflicting instruction at 0000100a");
+            marks.setBookmark(b.addr("0x100a"), BookmarkType.ANALYSIS, "Found Code",
+                "Found code from operand reference");
+            refs.addMemoryReference(b.addr("0x1100"), b.addr("0x100a"),
+                ghidra.program.model.symbol.RefType.DATA, SourceType.ANALYSIS, 0);
+        }
+        String both = "0x1001,0x1007";
+        assertTrue(recovery.recoverCallSite("0x100e","0x1000","0x1007",false,"") instanceof Response.Err);
+        assertNull(p.getListing().getInstructionAt(b.addr("0x1007")));
+        assertNotNull(marks.getBookmark(b.addr("0x1007"), BookmarkType.ERROR, "Bad Instruction"));
+        var result = ok(recovery.recoverCallSite("0x100e","0x1000",both,true,""));
+        assertEquals(1, result.get("decode_errors"));
+        assertEquals(1, result.get("direct_calls"));
+        assertNull(p.getListing().getInstructionAt(b.addr("0x1001")));
+        assertEquals("extended", ok(recovery.recoverCallSite("0x100e","0x1000",both,false,"")).get("state"));
+        assertNull(marks.getBookmark(b.addr("0x1007"), BookmarkType.ERROR, "Bad Instruction"));
+        assertNotNull(marks.getBookmark(b.addr("0x100a"), BookmarkType.ANALYSIS, "Found Code"));
+        assertNotNull(refs.getReference(b.addr("0x1100"), b.addr("0x100a"), 0));
+        assertEquals("CALL", p.getListing().getInstructionAt(b.addr("0x1001")).getMnemonicString());
+    }
+
+    @Test public void rejectsUserBookmarksAndRepeatedWindows() throws Exception {
+        shifted(true);
+        assertTrue(recovery.recoverCallSite("0x1008","0x1000","1001,1001",false,"") instanceof Response.Err);
+        b.withTransaction(() -> p.getBookmarkManager().setBookmark(b.addr("0x1004"),
+            BookmarkType.NOTE, "Bad Instruction", "keep"));
+        assertTrue(recovery.recoverCallSite("0x1008","0x1000","1001",false,"") instanceof Response.Err);
+        assertNull(p.getListing().getInstructionAt(b.addr("0x1001")));
+    }
+
     @Test public void preservesCommentAndRejectsSpeculation() throws Exception {
         shifted(true);
         b.withTransaction(() -> p.getListing().setComment(b.addr("0x1004"), CommentType.EOL, "keep"));

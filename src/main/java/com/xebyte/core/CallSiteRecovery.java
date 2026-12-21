@@ -85,25 +85,49 @@ final class CallSiteRecovery {
         require(caller != null ? !caller.isExternal() && !caller.isThunk()
             : manager.getFunctionContaining(entry) == null && provenEntry(p, entry),
             "Need an existing caller, an entry point or an independent direct call to the entry");
-        AddressSet patch = null;
+        List<AddressSet> windows = new ArrayList<>();
+        List<Bookmark> diagnostics = new ArrayList<>();
+        List<Reference> preserved = new ArrayList<>();
+        Map<Address,Address> calls = new LinkedHashMap<>();
+        AddressSet patches = new AddressSet();
         if (repairStart != null && !repairStart.isBlank()) {
-            Address start = address(p, repairStart);
-            patch = decodeWindow(p, caller, start, site);
-            result.put("repair_start", start.toString());
-            result.put("repair_bytes", patch.getNumAddresses());
+            String[] starts = repairStart.split(",", -1);
+            require(starts.length <= 8, "At most eight explicit repair starts");
+            for (String value : starts) {
+                Address start = address(p, value.trim());
+                AddressSet patch = decodeWindow(p, caller, start, site, diagnostics, preserved, calls);
+                require(!patches.intersects(patch), "Overlapping repair windows");
+                patches.add(patch);
+                windows.add(patch);
+            }
+            result.put("repair_start", String.join(",", windows.stream()
+                .map(w -> w.getMinAddress().toString()).toList()));
+            result.put("repair_bytes", patches.getNumAddresses());
+            result.put("decode_errors", diagnostics.size());
+            result.put("direct_calls", calls.size());
             if (preview) {
                 result.put("state", "requires_redecode");
                 result.put("body_verified", false);
                 return result;
             }
-            p.getListing().clearCodeUnits(start, patch.getMaxAddress(), false);
-            var cmd = new DisassembleCommand(start, patch, true);
-            cmd.enableCodeAnalysis(false);
-            require(cmd.applyTo(p) && patch.equals(cmd.getDisassembledAddressSet()),
-                "Native decode did not cover exact window");
+            for (AddressSet patch : windows) {
+                Address start = patch.getMinAddress();
+                p.getListing().clearCodeUnits(start, patch.getMaxAddress(), false);
+                var cmd = new DisassembleCommand(start, patch, true);
+                cmd.enableCodeAnalysis(false);
+                require(cmd.applyTo(p) && patch.equals(cmd.getDisassembledAddressSet()),
+                    "Native decode did not cover exact window");
+            }
+            calls.forEach((at, to) -> require(to.equals(directTarget(p, at)), "Changed direct call"));
+            for (Reference ref : preserved) {
+                var current = p.getReferenceManager().getReference(ref.getFromAddress(),
+                    ref.getToAddress(), ref.getOperandIndex());
+                require(current != null && current.getReferenceType().equals(ref.getReferenceType())
+                    && current.getSource() == ref.getSource(), "Lost incoming data reference");
+            }
         }
         AddressSetView body = checkedBody(p, entry, site, caller);
-        require(patch == null || body.contains(patch), "Repair window outside recovered body");
+        require(windows.isEmpty() || body.contains(patches), "Repair window outside recovered body");
         result.put("body_verified", true);
         result.put("added_bytes", body.getNumAddresses() - (caller == null ? 0 : caller.getBody().getNumAddresses()));
         result.put("state", preview ? "candidate" : caller == null ? "created" : "extended");
@@ -113,6 +137,11 @@ final class CallSiteRecovery {
         require(caller != null && caller.equals(manager.getFunctionContaining(site))
             && target.equals(directTarget(p, site)) && caller.getBody().hasSameAddresses(body),
             "Native readback mismatch");
+        for (Bookmark diagnostic : diagnostics) {
+            var bm = p.getBookmarkManager();
+            var current = bm.getBookmark(diagnostic.getAddress(), BookmarkType.ERROR, "Bad Instruction");
+            if (current != null && current.getId() == diagnostic.getId()) bm.removeBookmark(current);
+        }
         return result;
     }
 
@@ -156,7 +185,8 @@ final class CallSiteRecovery {
     // Optional realignment only from a proved fall-through to an existing instruction boundary.
     // The native decoder must see straight-line flow across the entire small replacement.
     private static AddressSet decodeWindow(Program p, Function caller, Address start,
-                                            Address site) throws Exception {
+                                            Address site, List<Bookmark> diagnostics,
+                                            List<Reference> preserved, Map<Address,Address> calls) throws Exception {
         var listing = p.getListing();
         var prev = listing.getInstructionBefore(start);
         require(caller != null && prev != null && caller.getBody().contains(prev.getAddress())
@@ -170,8 +200,13 @@ final class CallSiteRecovery {
         Address cursor = start;
         while (listing.getInstructionAt(cursor) == null) {
             var next = decoder.disassemble(cursor);
-            require(next != null && next.getFlowType() == RefType.FALL_THROUGH
-                && next.getFallThrough() != null, "Ambiguous decode");
+            require(next != null && next.getFallThrough() != null, "Ambiguous decode");
+            if (next.getFlowType() == RefType.UNCONDITIONAL_CALL) {
+                Address[] targets = next.getFlows();
+                require(targets.length == 1 && p.getFunctionManager().getFunctionAt(targets[0]) != null,
+                    "Unknown direct call in repair window");
+                calls.put(cursor, targets[0]);
+            } else require(next.getFlowType() == RefType.FALL_THROUGH, "Ambiguous decode");
             cursor = next.getFallThrough();
             require(cursor.subtract(start) > 0 && cursor.subtract(start) <= MAX_PATCH
                 && cursor.compareTo(site) <= 0, "No local resynchronization");
@@ -183,8 +218,16 @@ final class CallSiteRecovery {
             "Protected memory");
         for (Address a : patch.getAddresses(true)) {
             require(listing.getDefinedDataContaining(a) == null
-                && !p.getSymbolTable().isExternalEntryPoint(a)
-                && p.getBookmarkManager().getBookmarks(a).length == 0, "Protected data or bookmark");
+                && !p.getSymbolTable().isExternalEntryPoint(a), "Protected data or entry");
+            for (Bookmark mark : p.getBookmarkManager().getBookmarks(a)) {
+                if (BookmarkType.ERROR.equals(mark.getTypeString()) && "Bad Instruction".equals(mark.getCategory())
+                    && mark.getComment() != null && mark.getComment().startsWith(
+                        "Failed to disassemble at " + a + " due to conflicting instruction at ")) {
+                    diagnostics.add(mark);
+                } else require(BookmarkType.ANALYSIS.equals(mark.getTypeString())
+                    && "Found Code".equals(mark.getCategory())
+                    && "Found code from operand reference".equals(mark.getComment()), "Protected bookmark");
+            }
             for (var sym : p.getSymbolTable().getSymbols(a))
                 require(sym.getSource() == SourceType.DEFAULT, "Protected symbol");
             for (var type : CommentType.values())
@@ -192,7 +235,10 @@ final class CallSiteRecovery {
             var inbound = p.getReferenceManager().getReferencesTo(a);
             while (inbound.hasNext()) {
                 var ref = inbound.next();
-                require(patch.contains(ref.getFromAddress()) && ref.getSource() == SourceType.DEFAULT,
+                if (!patch.contains(ref.getFromAddress()) && ref.getReferenceType() == RefType.DATA
+                        && (ref.getSource() == SourceType.ANALYSIS || ref.getSource() == SourceType.DEFAULT)) {
+                    preserved.add(ref);
+                } else require(patch.contains(ref.getFromAddress()) && ref.getSource() == SourceType.DEFAULT,
                     "Incoming reference to replaced bytes");
             }
             for (var ref : p.getReferenceManager().getReferencesFrom(a))

@@ -9,6 +9,9 @@ Complete version history for the Ghidra MCP Server project.
 - Add `recover_call_site` with read-only preview and transactional, single-body
   recovery. Optional x86 realignment requires a proven fall-through, a short
   unprotected decode window and a verified native path to the specified call.
+  Pass up to eight comma-separated starts to repair gaps in the same function
+  atomically. Only automatic conflicting-instruction errors can be retired.
+  User notes, comments and other protected annotations block replacement.
   The command does not save the program or launch a full analysis.
 
 ## Headless project management
