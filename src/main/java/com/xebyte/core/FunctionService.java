@@ -482,16 +482,10 @@ public class FunctionService {
 
             StringBuilder sb = new StringBuilder();
             Listing listing = program.getListing();
-            Address start = func.getEntryPoint();
-            Address end = func.getBody().getMaxAddress();
-
             List<Map<String, Object>> instructions_out = new ArrayList<>();
-            InstructionIterator instructions = listing.getInstructions(start, true);
+            InstructionIterator instructions = listing.getInstructions(func.getBody(), true);
             while (instructions.hasNext()) {
                 Instruction instr = instructions.next();
-                if (instr.getAddress().compareTo(end) > 0) {
-                    break; // Stop if we've gone past the end of the function
-                }
                 String comment = listing.getComment(CodeUnit.EOL_COMMENT, instr.getAddress());
 
                 Map<String, Object> entry = new LinkedHashMap<>();

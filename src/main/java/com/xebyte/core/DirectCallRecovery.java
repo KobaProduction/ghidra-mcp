@@ -412,7 +412,7 @@ final class DirectCallRecovery {
         return decoded;
     }
 
-    private static boolean closedDecodedBody(Program p,AddressSetView body) {
+    static boolean closedDecodedBody(Program p,AddressSetView body) {
         // Do not turn a decode stopped by the resource boundary into a
         // complete function. Known tail targets are accepted, unknown exits aren't.
         var it=p.getListing().getInstructions(body,true);

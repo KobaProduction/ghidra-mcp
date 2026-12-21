@@ -506,7 +506,9 @@ public class XrefCallGraphService {
             calleeList.add(entry);
         }
 
-        return ServiceUtils.paged("callees", calleeList, offset, limit);
+        var gaps = new CallSiteGaps();
+        gaps.holes(program, function);
+        return gaps.attach(ServiceUtils.paged("callees", calleeList, offset, limit));
     }
 
     /**
@@ -537,7 +539,8 @@ public class XrefCallGraphService {
         Set<Function> callers = new HashSet<>();
         ReferenceManager refManager = program.getReferenceManager();
 
-        collectCallersFromAddressRefs(callers, functionManager, refManager, targetFunction.getEntryPoint());
+        var gaps = new CallSiteGaps();
+        collectCallersFromAddressRefs(callers, functionManager, refManager, targetFunction.getEntryPoint(), gaps);
 
         try {
             callers.addAll(targetFunction.getCallingFunctions(null));
@@ -557,7 +560,7 @@ public class XrefCallGraphService {
             callerList.add(entry);
         }
 
-        return ServiceUtils.paged("callers", callerList, offset, limit);
+        return gaps.attach(ServiceUtils.paged("callers", callerList, offset, limit));
     }
 
     // -----------------------------------------------------------------------
@@ -592,14 +595,16 @@ public class XrefCallGraphService {
         Set<String> visited = new HashSet<>();
         Map<String, Set<String>> callGraph = new HashMap<>();
 
+        var gaps = new CallSiteGaps();
         // Build call graph based on direction
         if ("callees".equals(direction) || "both".equals(direction)) {
+            if (depth > 0) gaps.holes(program, rootFunction);
             buildCallGraphCallees(rootFunction, depth, visited, callGraph, functionManager, program);
         }
 
         if ("callers".equals(direction) || "both".equals(direction)) {
             visited.clear(); // Reset for callers traversal
-            buildCallGraphCallers(rootFunction, depth, visited, callGraph, functionManager, program);
+            buildCallGraphCallers(rootFunction, depth, visited, callGraph, functionManager, program, gaps);
         }
 
         List<Map<String, Object>> edges = new ArrayList<>();
@@ -612,7 +617,7 @@ public class XrefCallGraphService {
             }
         }
 
-        return ServiceUtils.listed("edges", edges);
+        return gaps.attach(ServiceUtils.listed("edges", edges));
     }
 
     /**
@@ -688,7 +693,7 @@ public class XrefCallGraphService {
      */
     private void buildCallGraphCallers(Function function, int depth, Set<String> visited,
                                      Map<String, Set<String>> callGraph, FunctionManager functionManager,
-                                     Program program) {
+                                     Program program, CallSiteGaps gaps) {
         String key = graphKey(function);
         if (depth <= 0 || visited.contains(key)) {
             return;
@@ -698,7 +703,7 @@ public class XrefCallGraphService {
         ReferenceManager refManager = program.getReferenceManager();
 
         Set<Function> callers = new HashSet<>();
-        collectCallersFromAddressRefs(callers, functionManager, refManager, function.getEntryPoint());
+        collectCallersFromAddressRefs(callers, functionManager, refManager, function.getEntryPoint(), gaps);
         try {
             callers.addAll(function.getCallingFunctions(null));
         } catch (Exception ignored) {
@@ -708,13 +713,13 @@ public class XrefCallGraphService {
         for (Function callerFunc : callers) {
             if (callerFunc != null) {
                 callGraph.computeIfAbsent(graphKey(callerFunc), k -> new HashSet<>()).add(key);
-                buildCallGraphCallers(callerFunc, depth - 1, visited, callGraph, functionManager, program);
+                buildCallGraphCallers(callerFunc, depth - 1, visited, callGraph, functionManager, program, gaps);
             }
         }
     }
 
     private static void collectCallersFromAddressRefs(Set<Function> callers, FunctionManager functionManager,
-                                                      ReferenceManager refManager, Address entryPoint) {
+                                                      ReferenceManager refManager, Address entryPoint, CallSiteGaps gaps) {
         ReferenceIterator refIter = refManager.getReferencesTo(entryPoint);
         while (refIter.hasNext()) {
             Reference ref = refIter.next();
@@ -725,6 +730,8 @@ public class XrefCallGraphService {
             Function callerFunc = functionManager.getFunctionContaining(fromAddr);
             if (callerFunc != null) {
                 callers.add(callerFunc);
+            } else {
+                gaps.add(ref);
             }
         }
     }
@@ -816,6 +823,8 @@ public class XrefCallGraphService {
             }
         }
 
+        var gaps = new CallSiteGaps();
+        gaps.scan(program, program.getMemory().getExecuteSet());
         // Format output based on requested format
         if ("json_edges".equals(format)) {
             // Address-based JSON edge list — designed for automation tools
@@ -824,7 +833,7 @@ public class XrefCallGraphService {
             result.put("edge_count", addressEdges != null ? addressEdges.size() : 0);
             result.put("caller_count", callGraph.size());
             result.put("edges", addressEdges != null ? addressEdges : List.of());
-            return Response.ok(result);
+            return gaps.attach(Response.ok(result));
         } else if ("dot".equals(format)) {
             sb.append("digraph CallGraph {\n");
             sb.append("  rankdir=TB;\n");
@@ -841,7 +850,7 @@ public class XrefCallGraphService {
             out.put("format", "dot");
             out.put("diagram", sb.toString());
             out.put("count", callGraph.size());
-            return Response.ok(out);
+            return gaps.attach(Response.ok(out));
         } else if ("mermaid".equals(format)) {
             sb.append("graph TD\n");
             for (Map.Entry<String, Set<String>> entry : callGraph.entrySet()) {
@@ -855,7 +864,7 @@ public class XrefCallGraphService {
             out.put("format", "mermaid");
             out.put("diagram", sb.toString());
             out.put("count", callGraph.size());
-            return Response.ok(out);
+            return gaps.attach(Response.ok(out));
         } else if ("adjacency".equals(format)) {
             Map<String, Object> adjacency = new LinkedHashMap<>();
             for (Map.Entry<String, Set<String>> entry : callGraph.entrySet()) {
@@ -865,7 +874,7 @@ public class XrefCallGraphService {
             out.put("format", "adjacency");
             out.put("adjacency", adjacency);
             out.put("count", adjacency.size());
-            return Response.ok(out);
+            return gaps.attach(Response.ok(out));
         } else { // Default "edges" format
             List<Map<String, Object>> edges = new ArrayList<>();
             for (Map.Entry<String, Set<String>> entry : callGraph.entrySet()) {
@@ -880,7 +889,7 @@ public class XrefCallGraphService {
             out.put("format", "edges");
             out.put("edges", edges);
             out.put("count", edges.size());
-            return Response.ok(out);
+            return gaps.attach(Response.ok(out));
         }
     }
 

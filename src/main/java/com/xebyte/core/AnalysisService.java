@@ -280,6 +280,27 @@ public class AnalysisService {
         }
     }
 
+    @McpTool(path = "/recover_call_site", method = "POST", category = "analysis",
+            description = "Preview one orphan direct call by call_site and exact caller_entry. Optional repair_start is a proven fall-through gap. Set dry_run=false only after review. No program-wide analysis or save.")
+    public Response recoverCallSite(
+            @Param(value = "call_site", source = ParamSource.BODY, paramType = "address") String site,
+            @Param(value = "caller_entry", source = ParamSource.BODY, paramType = "address") String entry,
+            @Param(value = "repair_start", source = ParamSource.BODY, defaultValue = "", paramType = "address") String start,
+            @Param(value = "dry_run", source = ParamSource.BODY, defaultValue = "true") boolean dryRun,
+            @Param(value = "program", defaultValue = "") String programName) {
+        ServiceUtils.ProgramOrError pe = ServiceUtils.getProgramOrError(programProvider, programName);
+        if (pe.hasError()) return pe.error();
+        Program p = pe.program();
+        try {
+            java.util.concurrent.Callable<Map<String,Object>> operation =
+                () -> CallSiteRecovery.run(p, site, entry, start, dryRun);
+            return Response.ok(dryRun ? threadingStrategy.executeRead(operation)
+                : threadingStrategy.executeWrite(p, "Recover call site", operation));
+        } catch (Exception e) {
+            return Response.err("Call site not recovered: " + e.getMessage());
+        }
+    }
+
     @McpTool(path = "/recover_direct_call_functions", method = "POST",
             description = "Preview or recover missing functions at already decoded direct-call targets. Bounded and overlap-safe; does not infer indirect targets.",
             category = "analysis")

@@ -1,7 +1,7 @@
 {
   "version": "7.0.0",
   "description": "GhidraMCP REST API Endpoint Specification",
-  "total_endpoints": 291,
+  "total_endpoints": 292,
   "categories": {
     "listing": "List program data",
     "getter": "Get specific data",
@@ -2349,6 +2349,19 @@
         "program"
       ],
       "description": "Trigger full auto-analysis on a program"
+    },
+    {
+      "path": "/recover_call_site",
+      "method": "POST",
+      "category": "analysis",
+      "params": [
+        "call_site",
+        "caller_entry",
+        "repair_start",
+        "dry_run",
+        "program"
+      ],
+      "description": "Preview one orphan direct call by call_site and exact caller_entry. Optional repair_start is a proven fall-through gap. Set dry_run=false only after review. No program-wide analysis or save."
     },
     {
       "path": "/recover_direct_call_functions",
