@@ -2,6 +2,14 @@
 
 Complete version history for the Ghidra MCP Server project.
 
+## UEFI entry signatures
+
+- Recognize an x64 system table read at a verified EFI image entry or in
+  its first direct initializer. Later control flow no longer disqualifies
+  this startup sequence solely because Ghidra inferred extra registers.
+- Report why an entry signature was preserved, including calling convention,
+  parameter width and protected annotations.
+
 ## Call graph and targeted recovery
 
 - Return bounded `unresolved_calls` alongside graph edges when a call has no

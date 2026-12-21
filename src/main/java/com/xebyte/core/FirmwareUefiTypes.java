@@ -272,6 +272,10 @@ final class FirmwareUefiTypes {
         }
     }
 
+    // EFI_SYSTEM_TABLE layout, also checked against the installed archive before applying.
+    private static int bootOffset(int width) { return width==4 ? 60 : 96; }
+    private static int runtimeOffset(int width) { return width==4 ? 56 : 88; }
+
     private static FunctionDefinition validateTypes(Program p,Context c) {
         int n=c.pointerSize();
         var m=p.getDataTypeManager();
@@ -289,8 +293,8 @@ final class FirmwareUefiTypes {
             var st=structure(m,SYSTEM,n==4?72:120);
             structure(m,BOOT,n==4?200:376);
             structure(m,RUNTIME,n==4?80:136);
-            require(pointer(field(st,"BootServices",n==4?60:96,n).getDataType(),n,1,BOOT),"Invalid BootServices pointer");
-            require(pointer(field(st,"RuntimeServices",n==4?56:88,n).getDataType(),n,1,RUNTIME),"Invalid RuntimeServices pointer");
+            require(pointer(field(st,"BootServices",bootOffset(n),n).getDataType(),n,1,BOOT),"Invalid BootServices pointer");
+            require(pointer(field(st,"RuntimeServices",runtimeOffset(n),n).getDataType(),n,1,RUNTIME),"Invalid RuntimeServices pointer");
         }
         DataType entry=requireType(m,c.definition());
         require(entry instanceof FunctionDefinition,"Missing entry function definition");
@@ -363,6 +367,63 @@ final class FirmwareUefiTypes {
         return false;
     }
 
+    private static boolean systemTableLoad(Instruction inst) {
+        if (!"MOV".equals(inst.getMnemonicString()) || inst.getNumOperands()!=2 ||
+                inst.getRegister(0)==null || inst.getRegister(0).getBitLength()!=64 ||
+                inst.getRegister(1)!=null) return false;
+        Object[] parts=inst.getOpObjects(1);
+        if (parts.length!=2) return false;
+        boolean base=false, slot=false;
+        for (Object part:parts) {
+            if (part instanceof ghidra.program.model.lang.Register reg) base="RDX".equals(reg.getName());
+            if (part instanceof ghidra.program.model.scalar.Scalar displacement) {
+                long offset=displacement.getSignedValue();
+                slot=offset==bootOffset(8) || offset==runtimeOffset(8);
+            }
+        }
+        return base && slot;
+    }
+
+    // Only the straight-line prefix matters for incoming volatile argument registers.
+    // Follow at most one direct initializer, with the original SystemTable still in RDX.
+    static boolean x64StartupTableRead(Function entry) {
+        var p=entry.getProgram();
+        var function=entry;
+        var at=entry.getEntryPoint();
+        boolean originalRdx=true, tableRead=false;
+        for (int i=0; i<64 && at!=null && function.getBody().contains(at); i++) {
+            var inst=p.getListing().getInstructionAt(at);
+            if (inst==null || inst.getFlowOverride()!=FlowOverride.NONE || inst.isFallThroughOverridden() ||
+                    inst.getFlowType().isJump()) return false;
+            for (Object input:inst.getInputObjects()) {
+                if (input instanceof ghidra.program.model.lang.Register reg) {
+                    var name=reg.getBaseRegister().getName();
+                    if ("R8".equals(name) || "R9".equals(name)) return false;
+                }
+            }
+            if (inst.getFlowType().isCall()) {
+                if (function!=entry) return tableRead;
+                var flows=inst.getFlows();
+                if (inst.getFlowType().isComputed() || flows.length!=1) return false;
+                function=p.getFunctionManager().getFunctionAt(flows[0]);
+                if (function==null || function.equals(entry) || function.isExternal() || function.isThunk() ||
+                        function.hasVarArgs() || function.hasCustomVariableStorage() ||
+                        !inferred(function.getSignatureSource())) return false;
+                at=flows[0];
+                continue;
+            }
+            if ("RET".equals(inst.getMnemonicString()))
+                return function!=entry && inst.getNumOperands()==0 && tableRead;
+            if (originalRdx && systemTableLoad(inst)) tableRead=true;
+            for (Object output:inst.getResultObjects()) {
+                if (output instanceof ghidra.program.model.lang.Register reg &&
+                        "RDX".equals(reg.getBaseRegister().getName())) originalRdx=false;
+            }
+            at=inst.getFallThrough();
+        }
+        return false;
+    }
+
     // Ghidra sometimes infers unused argument registers, or EDX:EAX as
     // an IA32 result. Only refine analysis defaults at a verified FFS entry.
     private static boolean inferredWrapper(Function f, Context c) {
@@ -374,6 +435,7 @@ final class FirmwareUefiTypes {
         boolean ia32 = PEIM.equals(c.definition()) && c.pointerSize()==4 &&
             "__fastcall".equals(f.getCallingConventionName()) && f.getParameterCount()<=2;
         if (!ia32 && !x64) return false;
+        if (x64 && x64StartupTableRead(f)) return true;
         var it=f.getProgram().getListing().getInstructions(f.getBody(),true);
         boolean call=false, stackRead=false;
         for(int i=0;it.hasNext() && i<64;i++) {
@@ -441,22 +503,31 @@ final class FirmwareUefiTypes {
         return returns==1;
     }
 
-    private static boolean untyped(Function f,Context c) {
+    private static boolean inferred(SourceType source) {
+        return source==SourceType.DEFAULT || source==SourceType.ANALYSIS;
+    }
+
+    private static String signatureBlocker(Function f,Context c) {
+        if (!inferred(f.getSignatureSource())) return "protected signature source";
+        if (f.hasCustomVariableStorage() || f.hasVarArgs()) return "custom storage or variable arguments";
+        if (!inferred(f.getReturn().getSource()) || f.getReturn().getComment()!=null)
+            return "protected return value";
         boolean wrapper=inferredWrapper(f,c);
         String existing=f.getCallingConventionName();
         String defaultConvention=f.getProgram().getCompilerSpec().getDefaultCallingConvention().getName();
         if (existing!=null && !existing.equals("unknown") && !existing.equals("default") &&
-            !existing.equals(defaultConvention) && !existing.equals(c.convention()) && !wrapper) return false;
-        return (f.getSignatureSource()==SourceType.DEFAULT || f.getSignatureSource()==SourceType.ANALYSIS) &&
-            !f.hasCustomVariableStorage() && !f.hasVarArgs() && (wrapper || f.getParameterCount()<=(DXE_CORE.equals(c.definition())?1:2)) &&
-            java.util.Arrays.stream(f.getParameters()).allMatch(param->
-                (param.getSource()==SourceType.DEFAULT || param.getSource()==SourceType.ANALYSIS) &&
-                param.getComment()==null && (Undefined.isUndefined(param.getDataType()) ||
-                    defaultPlaceholder(param)) &&
-                param.getDataType().getLength()==c.pointerSize()) &&
-            (Undefined.isUndefined(f.getReturnType()) || f.getReturnType() instanceof VoidDataType || inferredStatus(f,c) || inferredIa32ZeroStatus(f,c)) &&
-            (f.getReturn().getSource()==SourceType.DEFAULT || f.getReturn().getSource()==SourceType.ANALYSIS) &&
-            f.getReturn().getComment()==null;
+            !existing.equals(defaultConvention) && !existing.equals(c.convention()) && !wrapper)
+            return "incompatible calling convention";
+        if (!wrapper && f.getParameterCount()>(DXE_CORE.equals(c.definition())?1:2))
+            return "extra parameters without wrapper evidence";
+        for (Parameter param:f.getParameters()) {
+            if (!inferred(param.getSource()) || param.getComment()!=null) return "protected parameter";
+            if (!(Undefined.isUndefined(param.getDataType()) || defaultPlaceholder(param)) ||
+                    param.getDataType().getLength()!=c.pointerSize()) return "non-placeholder parameter or width mismatch";
+        }
+        if (!(Undefined.isUndefined(f.getReturnType()) || f.getReturnType() instanceof VoidDataType ||
+                inferredStatus(f,c) || inferredIa32ZeroStatus(f,c))) return "incompatible result type";
+        return null;
     }
 
     private static Map<String,Object> verified(Program p, Context c, FunctionDefinition def,
@@ -494,7 +565,8 @@ final class FirmwareUefiTypes {
             // are checked again after non-replacing resolution.
         }
         if (verifyOnly) return unresolved(p,"Entry signature or native types are not verified",true);
-        if (!untyped(c.function(),c)) return unresolved(p,"Existing entry signature preserved",false);
+        String blocker=signatureBlocker(c.function(),c);
+        if (blocker!=null) return unresolved(p,"Existing entry signature preserved ("+blocker+")",false);
         // Caller owns the transaction. An exception after resolution rolls back
         // the entire change; KEEP_HANDLER must never replace existing types.
         var archiveFile=Application.getModuleDataFile("ghidra-firmware-utils",c.archive());
