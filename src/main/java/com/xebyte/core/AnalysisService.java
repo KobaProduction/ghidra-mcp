@@ -589,6 +589,26 @@ public class AnalysisService {
         }
     }
 
+    private final FirmwareRelationRun relationRun = new FirmwareRelationRun();
+
+    @McpTool(path = "/run_firmware_relations", method = "POST",
+            description = "Plan scoped firmware relations on closed programs or persist and verify one source using a single-use cursor.",
+            category = "analysis")
+    public Response runFirmwareRelations(
+            @Param(value = "scope_sha256", source = ParamSource.BODY) String scope,
+            @Param(value = "request_json", source = ParamSource.BODY) String request) {
+        try {
+            return Response.ok(threadingStrategy.executeRead(() -> {
+                var project = programProvider.getProject();
+                if (project == null || programProvider.getAllOpenPrograms().length != 0)
+                    throw new IllegalStateException("Expected a project with no open programs");
+                return relationRun.request(project.getProjectData(), threadingStrategy, scope, request);
+            }));
+        } catch (Exception e) {
+            return Response.err("Firmware relation run failed: " + e.getMessage());
+        }
+    }
+
     @McpTool(path = "/batch_firmware_relations", method = "POST",
             description = "Prepare verified target relations in parallel and persist on one exact open source, or read back saved receipts.",
             category = "analysis")

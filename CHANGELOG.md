@@ -9,6 +9,8 @@ Complete version history for the Ghidra MCP Server project.
 
 ## Headless firmware linking
 
+- Plan complete firmware scopes in the headless engine, reuse verified module snapshots and save each source once. Return compact source proofs after reopen. Refresh previous and incident pairs without accumulating a pair journal in the connector.
+
 - Walk every aligned child in a decompressed UEFI section stream in the packaged firmware extension.
   Verify both RAW-first and PE-first layouts during image assembly.
 

@@ -1,7 +1,7 @@
 {
   "version": "7.0.0",
   "description": "GhidraMCP REST API Endpoint Specification",
-  "total_endpoints": 290,
+  "total_endpoints": 291,
   "categories": {
     "listing": "List program data",
     "getter": "Get specific data",
@@ -1087,6 +1087,13 @@
         "program"
       ],
       "description": "Disassemble function"
+    },
+    {
+      "path": "/run_firmware_relations",
+      "method": "POST",
+      "category": "analysis",
+      "params": ["scope_sha256", "request_json"],
+      "description": "Plan scoped firmware relations on closed programs or persist and verify one source using a single-use cursor."
     },
     {
       "path": "/batch_firmware_relations",

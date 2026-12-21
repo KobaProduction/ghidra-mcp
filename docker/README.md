@@ -18,6 +18,20 @@ BuildKit mounts the synthetic fixture for the image build only. A passing build 
 
 ## Firmware link workers
 
+Use POST `/run_firmware_relations` with no open programs. Pass `scope_sha256` and
+`request_json` containing an ordered `programs` array of exact paths (objects
+with `path` and optional verified `service_sha256`), boolean `services` and an
+array of `refresh` paths (empty for full scope). A complete plan returns a
+single-use cursor when work remains. Send the cursor alone inside the next
+request JSON with the same scope to persist one source and verify after
+reopen. Send `cancel: true` alongside the cursor to release a pending plan.
+One owner holds one transient plan for up to 15 idle minutes. Replan on
+interruption. Previous targets are checked again. Only native Program
+property maps persist. Each verified source returns sorted triples of
+zero-based target index, import count and service count (-1 if unavailable)
+and a SHA-256 over the ordered identities and saved relation hashes.
+The snapshot cache falls back to native target reads when its budget runs out.
+
 The headless `/batch_firmware_relations` operation uses a single project owner.
 It reads distinct saved targets in parallel and joins all workers before
 writing the open source. `GHIDRA_MCP_LINK_THREADS=auto` sizes a separate,

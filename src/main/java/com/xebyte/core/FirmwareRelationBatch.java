@@ -18,12 +18,12 @@ import java.util.concurrent.TimeUnit;
 /** One project owner. Workers only inspect distinct saved targets. No writes
  * start until every read has joined and every requested identity has matched. */
 final class FirmwareRelationBatch {
-    private static final int MAX_TARGETS = 32;
-    private static final int WIDTH = width(System.getenv("GHIDRA_MCP_LINK_THREADS"),
+    static final int MAX_TARGETS = 32;
+    static final int WIDTH = width(System.getenv("GHIDRA_MCP_LINK_THREADS"),
             Runtime.getRuntime().availableProcessors(), MAX_TARGETS);
     // Independent of project slots, analysis and decompilation. No thread
     // starts until a target is submitted. Idle threads expire between jobs.
-    private static final ThreadPoolExecutor LINK_POOL = linkPool();
+    static final ThreadPoolExecutor LINK_POOL = linkPool();
 
     private static ThreadPoolExecutor linkPool() {
         var pool = new ThreadPoolExecutor(WIDTH, WIDTH, 30, TimeUnit.SECONDS,

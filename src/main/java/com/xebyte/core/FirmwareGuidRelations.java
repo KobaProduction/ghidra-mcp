@@ -109,7 +109,7 @@ final class FirmwareGuidRelations {
         }
     }
 
-    private static void validatePath(String path) {
+    static void validatePath(String path) {
         if (path == null || !path.startsWith("/") || path.length() > 1024
                 || path.contains("\\") || path.chars().anyMatch(Character::isISOControl)) {
             throw new IllegalArgumentException("Invalid canonical project program path");
@@ -271,6 +271,17 @@ final class FirmwareGuidRelations {
         return graph(rows);
     }
 
+    static void verifySaved(Program source, String scope, String target, boolean service,
+                            Map<String,Object> receipt) throws Exception {
+        var g = existing(source, mapName(scope, target, service));
+        if (!g.digest().equals(receipt.get("relation_sha256"))
+                || !Integer.valueOf(service ? g.dependencies() : g.candidates()).equals(receipt.get("relation_count"))
+                || !Integer.valueOf(g.dispatch()).equals(receipt.getOrDefault("dispatch_relation_count", 0))
+                || !Integer.valueOf(service ? g.interfaces() : g.bindings()).equals(
+                        receipt.getOrDefault(service ? "interface_candidate_count" : "native_import_binding_count", 0)))
+            throw new IllegalStateException("Saved relation proof mismatch");
+    }
+
     record Prepared(String name, Graph graph, Map<String,Object> receipt) {
         Map<String,Object> apply(Program source, boolean dryRun) throws Exception {
             boolean changed = persist(source, name, graph, dryRun);
@@ -294,13 +305,22 @@ final class FirmwareGuidRelations {
 
     static Prepared prepare(Program source, Program target, String scope, SourceEvidence cached) throws Exception {
         if (source == target) throw new IllegalArgumentException("Distinct source and target programs required");
+        var b = scan(target);
+        if (!b.complete) throw new IllegalArgumentException("GUID inventory incomplete");
+        var rows = new ArrayList<Map<String,Object>>();
+        for (var o : b.observations.values()) rows.add(observation(target, o));
+        return prepareGuid(source, scope, cached, identity(target), FirmwareDispatchEvidence.collect(target),
+                rows, NativeImportBindings.collect(source,target));
+    }
+
+    static Prepared prepareGuid(Program source, String scope, SourceEvidence cached, Map<String,Object> targetId,
+            FirmwareDispatchEvidence.Inventory targetFirmware, List<Map<String,Object>> rowsByAddress,
+            List<NativeImportBindings.Binding> bindings) throws Exception {
         Map<String, Object> sourceId = identity(source);
-        Map<String, Object> targetId = identity(target);
         String targetPath = (String) targetId.get("path");
         if (sourceId.get("path").equals(targetPath)) throw new IllegalArgumentException("Distinct program paths required");
         String mapName = mapName(scope, targetPath);
         var sourceFirmware=cached == null ? FirmwareDispatchEvidence.collect(source) : cached.firmware();
-        var targetFirmware=FirmwareDispatchEvidence.collect(target);
         if (!sourceFirmware.container().equals(targetFirmware.container())) {
             Graph empty=graph(new TreeMap<>());
             return new Prepared(mapName, empty, JsonHelper.mapOf("success",true,
@@ -309,26 +329,25 @@ final class FirmwareGuidRelations {
                 "relation_sha256",empty.digest(),"kind","candidate_guid_match","resolved_calls",0));
         }
         Scan a = cached == null ? scan(source) : cached.scan();
-        Scan b = scan(target);
-        if (!a.complete || !b.complete) {
+        if (!a.complete) {
             throw new IllegalArgumentException("GUID evidence inventory incomplete; no relation changes");
         }
-        Map<String, List<Observation>> byGuid = new TreeMap<>();
-        for (Observation o : b.observations.values()) byGuid.computeIfAbsent(o.guid(), k -> new ArrayList<>()).add(o);
+        Map<String, List<Map<String,Object>>> byGuid = new TreeMap<>();
+        for (var o : rowsByAddress) byGuid.computeIfAbsent((String)o.get("guid"), k -> new ArrayList<>()).add(o);
         Map<Address, List<Map<String,Object>>> relations = new TreeMap<>();
         int count = 0;
         for (Observation o : a.observations.values()) {
-            List<Observation> matches = byGuid.get(o.guid());
+            var matches = byGuid.get(o.guid());
             if (matches == null) continue;
             List<Map<String, Object>> edges = new ArrayList<>();
-            for (Observation match : matches) {
+            for (var match : matches) {
                 if (++count > MAX_EDGES) throw new IllegalArgumentException("GUID relation edge bound exceeded");
                 edges.add(JsonHelper.mapOf("kind", "candidate_guid_match",
-                        "source", observation(source, o), "target", observation(target, match)));
+                        "source", observation(source, o), "target", match));
             }
             relations.put(o.address(),edges);
         }
-        for (var binding : NativeImportBindings.collect(source,target)) {
+        for (var binding : bindings) {
             if (++count > MAX_EDGES) throw new IllegalArgumentException("Native relation edge bound exceeded");
             relations.computeIfAbsent(binding.source(), k -> new ArrayList<>()).add(binding.edge());
         }
@@ -379,10 +398,16 @@ final class FirmwareGuidRelations {
         if (sourceDigest==null || targetDigest==null || !sourceDigest.matches("[0-9a-f]{64}")
                 || !targetDigest.matches("[0-9a-f]{64}"))
             throw new IllegalArgumentException("Both fresh native evidence digests required");
-        Map<String,Object> sourceId=identity(source),targetId=identity(target);
+        return prepareServiceRows(source, scope, sourceDigest, targetDigest, cached, identity(target),
+                FirmwareDispatchEvidence.collect(target), FirmwareServiceEvidence.linkRecords(target,scope,targetDigest));
+    }
+
+    static Prepared prepareServiceRows(Program source, String scope, String sourceDigest, String targetDigest,
+            SourceEvidence cached, Map<String,Object> targetId, FirmwareDispatchEvidence.Inventory targetFirmware,
+            List<Map<String,Object>> producers) throws Exception {
+        var sourceId=identity(source);
         String targetPath=(String)targetId.get("path");
         var consumers=cached == null ? FirmwareServiceEvidence.linkRecords(source,scope,sourceDigest) : cached.consumers();
-        var producers=FirmwareServiceEvidence.linkRecords(target,scope,targetDigest);
         // ABI compatibility of an interface is not established by equal ISA
         // or a shared GUID. This is static dependency evidence, not a call edge.
         Map<String,List<Map<String,Object>>> byGuid=new TreeMap<>();
@@ -393,7 +418,6 @@ final class FirmwareGuidRelations {
         Map<Address,List<Map<String,Object>>> matches=new TreeMap<>();
         int count=0;
         var sourceFirmware=cached == null ? FirmwareDispatchEvidence.collect(source) : cached.firmware();
-        var targetFirmware=FirmwareDispatchEvidence.collect(target);
         boolean sameVersion=sourceFirmware.container().isEmpty() && targetFirmware.container().isEmpty() ||
             !sourceFirmware.container().isEmpty() && sourceFirmware.container().equals(targetFirmware.container());
         for (var c:consumers) {

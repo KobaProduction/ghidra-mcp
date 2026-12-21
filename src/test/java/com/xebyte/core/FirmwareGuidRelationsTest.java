@@ -159,4 +159,77 @@ public class FirmwareGuidRelationsTest {
             assertEquals(1,((java.util.List<?>)FirmwareGuidRelations.collect(source,SCOPE).get("observations")).size());
         } finally {project.close();}
     }
+
+    @Test
+    public void scopedRunVerifiesEverySavedSourceAndRefusesReplayedCursors() throws Exception {
+        var project = GhidraProject.createProject(temp.getRoot().getAbsolutePath(), "test-native-plan", false);
+        try {
+            var owner = new FirmwareRelationRun();
+            var strategy = new com.xebyte.headless.DirectThreadingStrategy();
+            var data = project.getProjectData();
+            var paths = new java.util.ArrayList<java.util.Map<String,Object>>();
+            for (String id : java.util.List.of("a", "b", "c")) {
+                saveFixture(project, id, id.repeat(64));
+                paths.add(JsonHelper.mapOf("path", "/" + id));
+            }
+            var args = JsonHelper.mapOf("programs",paths, "refresh",java.util.List.of(),"services",false);
+            for (int pass = 0; pass < 2; pass++) {
+                if (pass == 1) args.put("refresh",java.util.List.of("/a"));
+                var result = owner.request(data, strategy, SCOPE, JsonHelper.toJson(args));
+                assertEquals(pass == 0 ? 6 : 4, result.get("pairs"));
+                assertEquals(3, result.get("cached"));
+                for (int i = 0; i < 3; i++) {
+                    var next = JsonHelper.toJson(JsonHelper.mapOf("cursor",result.get("cursor")));
+                    assertThrows(IllegalStateException.class, () -> owner.request(data, strategy, "b".repeat(64), next));
+                    result = owner.request(data, strategy, SCOPE, next);
+                    assertEquals(true, result.get("verified"));
+                    assertEquals(i, result.get("source"));
+                    assertEquals(pass == 0 || i == 0 ? 2 : 1, result.get("relation_count"));
+                    assertThrows(IllegalStateException.class, () -> owner.request(data, strategy, SCOPE, next));
+                    for (var path : paths) assertFalse(data.getFile((String)path.get("path")).isOpen());
+                }
+                assertFalse(result.containsKey("cursor"));
+            }
+            var source = project.openProgram("/", "a", false);
+            var target = project.openProgram("/", "b", false);
+            assertEquals(FirmwareGuidRelations.link(source,target,SCOPE,true).get("relation_sha256"),
+                    FirmwareGuidRelations.read(source,"/b",SCOPE).get("relation_sha256"));
+            project.close(source);
+            project.close(target);
+            paths.add(paths.getFirst());
+            assertThrows(IllegalArgumentException.class,
+                    () -> owner.request(data, strategy, SCOPE, JsonHelper.toJson(args)));
+        } finally {
+            project.close();
+        }
+    }
+
+    @Test
+    public void denseSourceSpansWorkerGroupsWithOneVerifiedReceipt() throws Exception {
+        var project = GhidraProject.createProject(temp.getRoot().getAbsolutePath(), "test-dense-plan", false);
+        try {
+            var owner = new FirmwareRelationRun();
+            var strategy = new com.xebyte.headless.DirectThreadingStrategy();
+            var data = project.getProjectData();
+            int size = FirmwareRelationBatch.MAX_TARGETS + 2;
+            var paths = new java.util.ArrayList<java.util.Map<String,Object>>();
+            for (int i = 0; i < size; i++) {
+                saveFixture(project, "m" + i, String.format("%064x", i));
+                paths.add(JsonHelper.mapOf("path", "/m" + i));
+            }
+            var args = JsonHelper.mapOf("programs",paths, "refresh",java.util.List.of(),"services",false);
+            var plan = owner.request(data, strategy, SCOPE, JsonHelper.toJson(args));
+            assertEquals(size * (size - 1), plan.get("pairs"));
+            var result = owner.request(data, strategy, SCOPE, JsonHelper.toJson(JsonHelper.mapOf("cursor",plan.get("cursor"))));
+            assertEquals(2, result.get("batches"));
+            assertEquals(size - 1, result.get("relation_count"));
+            assertEquals(size - 1, ((java.util.List<?>) result.get("edges")).size());
+            var stop = JsonHelper.toJson(JsonHelper.mapOf("cursor",result.get("cursor"), "cancel",true));
+            assertEquals(true, owner.request(data, strategy, SCOPE, stop).get("success"));
+            assertThrows(IllegalStateException.class, () -> owner.request(data, strategy, SCOPE, stop));
+            for (var path : paths) assertFalse(data.getFile((String)path.get("path")).isOpen());
+        } finally {
+            project.close();
+        }
+    }
 }
