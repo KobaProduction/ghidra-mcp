@@ -83,6 +83,42 @@ public class NativeAnalyzerOptionsTest {
     }
 
     @Test
+    public void languageRegistryListsNativeLanguagesWithoutAnOpenProgram() {
+        HeadlessEndpointHandler empty = new HeadlessEndpointHandler(
+                new HeadlessProgramProvider(), new DirectThreadingStrategy());
+        JsonObject result = JsonParser.parseString(empty.getProgramScriptService()
+                .getLanguageRegistry("", false).toJson()).getAsJsonObject();
+        JsonArray languages = result.getAsJsonArray("languages");
+        assertEquals(languages.size(), result.get("count").getAsInt());
+        assertTrue("Ghidra language registry must not be empty", languages.size() > 0);
+        String previous = "";
+        for (var item : languages) {
+            JsonObject language = item.getAsJsonObject();
+            String id = language.get("language_id").getAsString();
+            assertTrue("registry should be sorted", previous.compareTo(id) <= 0);
+            assertFalse(language.get("deprecated").getAsBoolean());
+            assertFalse(language.get("processor").getAsString().isBlank());
+            previous = id;
+        }
+    }
+
+    @Test
+    public void languageRegistryFindsKnownAndRejectsUnknownExactIds() {
+        HeadlessEndpointHandler empty = new HeadlessEndpointHandler(
+                new HeadlessProgramProvider(), new DirectThreadingStrategy());
+        var service = empty.getProgramScriptService();
+        JsonObject known = JsonParser.parseString(service.getLanguageRegistry(
+                "x86:LE:64:default", false).toJson()).getAsJsonObject();
+        assertTrue(known.toString(), known.get("found").getAsBoolean());
+        assertEquals("x86:LE:64:default", known.getAsJsonObject("language")
+                .get("language_id").getAsString());
+        JsonObject unknown = JsonParser.parseString(service.getLanguageRegistry(
+                "UnknownProcessor:LE:32:default", false).toJson()).getAsJsonObject();
+        assertFalse(unknown.toString(), unknown.get("found").getAsBoolean());
+        assertEquals("UnknownProcessor:LE:32:default", unknown.get("language_id").getAsString());
+    }
+
+
     public void directAnalyzerOptionsReadInitializesRegisteredNativeOptions() {
         JsonObject result = JsonParser.parseString(handler.getProgramScriptService()
                 .getProgramOptions(Program.ANALYSIS_PROPERTIES, "").toJson()).getAsJsonObject();

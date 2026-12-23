@@ -8,6 +8,12 @@
 
 Complete version history for the Ghidra MCP Server project.
 
+## Native processor language registry
+
+- Expose native Ghidra language descriptions through `/get_language_registry`
+  without requiring an open program, with exact-ID lookup and optional deprecated entries.
+
+
 ## Briareus shutdown budget
 
 - Attempt a final save of all open project programs on JVM shutdown and log
