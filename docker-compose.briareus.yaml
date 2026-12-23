@@ -7,6 +7,7 @@ services:
       context: .
       dockerfile: docker/Dockerfile
     restart: unless-stopped
+    stop_grace_period: 3m
     environment:
       GHIDRA_MCP_PORT: '8089'
       GHIDRA_MCP_AUTH_TOKEN: ${GHIDRA_MCP_AUTH_TOKEN}

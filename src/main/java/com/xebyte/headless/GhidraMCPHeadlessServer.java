@@ -20,6 +20,8 @@ import com.sun.net.httpserver.HttpServer;
 import com.xebyte.core.AnnotationScanner;
 import com.xebyte.core.EndpointDef;
 import com.xebyte.core.JsonHelper;
+import com.xebyte.core.ProgramScriptService;
+import com.xebyte.core.Response;
 import com.xebyte.core.ProgramProvider;
 import com.xebyte.core.SecurityConfig;
 import com.xebyte.core.ThreadingStrategy;
@@ -665,7 +667,11 @@ public class GhidraMCPHeadlessServer implements GhidraLaunchable {
 
         if (server != null) {
             System.out.println("Stopping HTTP server...");
-            server.stop(2);
+            // The Docker stop budget is 180 seconds. Give in-flight HTTP
+            // handlers up to 120 seconds to finish before releasing programs
+            // and the project lock. A two-second stop could close a project
+            // while a save or analysis handler was still executing.
+            server.stop(120);
             server = null;
         }
 
@@ -676,6 +682,24 @@ public class GhidraMCPHeadlessServer implements GhidraLaunchable {
 
         if (programProvider != null) {
             try {
+                // The router normally saves before closing its sessions, but
+                // Docker may terminate this JVM independently during reboot.
+                // Persist open project programs before releasing their handles.
+                // Never report a failed save as successful.
+                try {
+                    Response result = new ProgramScriptService(programProvider, threadingStrategy)
+                            .saveAllOpenPrograms();
+                    String receipt = result.toJson();
+                    System.out.println("Shutdown program save receipt: " + receipt);
+                    if (result instanceof Response.Err ||
+                            (result instanceof Response.Ok ok &&
+                             ok.data() instanceof Map<?, ?> data &&
+                             !Boolean.TRUE.equals(data.get("success")))) {
+                        System.err.println("Shutdown program save was incomplete");
+                    }
+                } catch (Throwable saveError) {
+                    System.err.println("Shutdown program save failed: " + saveError);
+                }
                 System.out.println("Closing programs...");
                 programProvider.closeAllPrograms();
             } finally {

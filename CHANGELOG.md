@@ -2,6 +2,16 @@
 
 Complete version history for the Ghidra MCP Server project.
 
+## Briareus shutdown budget
+
+- Attempt a final save of all open project programs on JVM shutdown and log
+  incomplete save receipts instead of silently releasing modified handles.
+- Drain in-flight native HTTP handlers for up to 120 seconds before releasing
+  Ghidra program handles and project locks during JVM shutdown.
+- Allow the native worker pool three minutes to exit after SIGTERM instead of
+  the Docker default. Host shutdown must still drain the owning Ghidra Hand
+  before stopping the engine; this timeout alone does not establish ordering.
+
 ## Firmware service analysis
 
 - Scan candidates within the request deadline without fixed function or instruction
