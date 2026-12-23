@@ -39,7 +39,8 @@ RUN unzip -q ghidra.zip && \
 COPY patches/ghidra-firmware-utils/compressed-section-stream.patch /tmp/compressed-section-stream.patch
 # Build the pinned upstream PC firmware extension against this exact Ghidra.
 # Includes its native EFI decompressor, GUID database and EDK II archives.
-RUN set -eux; \
+RUN --mount=type=cache,id=ghidra-firmware-gradle,target=/root/.gradle,sharing=locked \
+    set -eux; \
     FW_COMMIT=2361aa838b1aaf2575edb14d33f6bc84ec37490a; \
     FW_SHA=66cedc78375c3f252d410bc24efbdbd56a36d12bebe1edcf9f0e3d91ed2246da; \
     mkdir -p /tmp/ghidra-firmware-utils; \
@@ -113,8 +114,10 @@ RUN set -eux; \
 ENV GHIDRA_HOME=/opt/ghidra
 ENV PATH="${GHIDRA_HOME}:${PATH}"
 
-# Install Ghidra JARs to Maven local repository
-RUN mvn -q install:install-file -Dfile=/opt/ghidra/Ghidra/Framework/Generic/lib/Generic.jar \
+# Install Ghidra JARs into a persistent BuildKit Maven cache. Reuse this
+# cache in the plugin compilation step even when Coolify forces a rebuild.
+RUN --mount=type=cache,id=ghidra-provider-maven,target=/root/.m2,sharing=locked \
+    mvn -q install:install-file -Dfile=/opt/ghidra/Ghidra/Framework/Generic/lib/Generic.jar \
         -DgroupId=ghidra -DartifactId=Generic -Dversion=${GHIDRA_VERSION} -Dpackaging=jar && \
     mvn -q install:install-file -Dfile=/opt/ghidra/Ghidra/Framework/SoftwareModeling/lib/SoftwareModeling.jar \
         -DgroupId=ghidra -DartifactId=SoftwareModeling -Dversion=${GHIDRA_VERSION} -Dpackaging=jar && \
@@ -154,7 +157,8 @@ COPY src ./src
 COPY lib ./lib
 
 # Build the plugin with headless profile (skip tests for Docker build)
-RUN mvn clean package -P headless -DskipTests -Dghidra.version=${GHIDRA_VERSION} -q
+RUN --mount=type=cache,id=ghidra-provider-maven,target=/root/.m2,sharing=locked \
+    mvn -B package -P headless -DskipTests -Dghidra.version=${GHIDRA_VERSION} -q
 
 # =============================================================================
 # Stage 2: Runtime - Minimal image with Ghidra and plugin

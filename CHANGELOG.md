@@ -1,3 +1,9 @@
+## Build performance
+
+- Persist Maven and firmware-extension Gradle dependencies in BuildKit cache
+  mounts across Coolify rebuilds. Keep native Ghidra patching and runtime
+  smoke checks intact; avoid unnecessary `mvn clean` in a fresh Docker stage.
+
 # Changelog - Ghidra MCP Server
 
 Complete version history for the Ghidra MCP Server project.
