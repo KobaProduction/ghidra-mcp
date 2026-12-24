@@ -457,9 +457,7 @@ public class HeadlessEndpointHandler {
                 return "{\"error\": \"No project currently open\"}";
             }
 
-            String projectName = hpp.getProjectName();
-            hpp.closeProject();
-            return "{\"success\": true, \"closed\": \"" + escapeJson(projectName) + "\"}";
+            return hpp.saveAndCloseProject().toJson();
         }
 
         return "{\"error\": \"Project management not supported in this mode\"}";

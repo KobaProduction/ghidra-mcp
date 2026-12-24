@@ -1,5 +1,12 @@
 ## Build performance
 
+- Headless `/close_project` now saves every open program before releasing project handles; failed saves keep the project open and return diagnostics.
+- Added a native headless regression test that persists an edited project, releases its lock, reopens it with a fresh provider, and verifies readback of saved analysis metadata.
+- Opening another project in a live headless worker now requires verified save-and-close of the previous project; a failed save prevents project replacement.
+- JVM shutdown now drains HTTP requests, retries program persistence up to three times before releasing saved project locks, and reports a critical diagnostic instead of explicitly discarding dirty handles when persistence fails; remote server disconnect follows the save.
+- Docker build separates patched Ghidra dependencies, MCP Java compilation, and Sunplus SLEIGH installation into independent stages so routine source/model edits reuse heavyweight BuildKit layers.
+- Worker supervisor stop/restart now sends SIGTERM and waits for the JVM save/shutdown hook (up to 150 seconds) before a logged forced-kill fallback; preserves project state on normal worker recycling.
+
 - Persist Maven and firmware-extension Gradle dependencies in BuildKit cache
   mounts across Coolify rebuilds. Keep native Ghidra patching and runtime
   smoke checks intact; avoid unnecessary `mvn clean` in a fresh Docker stage.

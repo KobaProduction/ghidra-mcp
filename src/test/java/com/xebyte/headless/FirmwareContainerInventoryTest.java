@@ -176,6 +176,52 @@ public class FirmwareContainerInventoryTest {
         } finally { owner.closeProject(); }
     }
 
+    @Test public void projectSaveCloseAndReopenInFreshWorker() throws Exception {
+        initializeGhidra();
+        byte[] image = fixture(peFixture());
+        File file = temp.newFile("restart-persistence.fv");
+        Files.write(file.toPath(), image);
+        String sha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(image));
+        var prepared = FirmwareContainerInventory.prepare(file, sha);
+        var row = ((List<?>) prepared.inventory().get("sections")).stream()
+                .map(r -> (Map<?, ?>) r)
+                .filter(r -> "native_executable_section_candidate".equals(r.get("kind")))
+                .findFirst().orElseThrow();
+        String projectName = "restart-persistence";
+        var firstWorker = new HeadlessProgramProvider();
+        assertTrue(firstWorker.createProject(temp.getRoot().getAbsolutePath(), projectName));
+        String path;
+        try {
+            var imported = FirmwareContainerInventory.importSection(firstWorker, file, sha,
+                    (String) row.get("path"), (String) row.get("sha256"), prepared);
+            path = (String) imported.get("path");
+            var program = firstWorker.openProgramFromProject(path);
+            int tx = program.startTransaction("worker restart persistence marker");
+            try {
+                program.getOptions(Program.PROGRAM_INFO).setString("worker restart marker", "retained");
+            } finally {
+                program.endTransaction(tx, true);
+            }
+            var close = firstWorker.saveAndCloseProject();
+            assertTrue(close.toJson(), close instanceof com.xebyte.core.Response.Ok);
+            assertFalse(firstWorker.hasProject());
+        } finally {
+            if (firstWorker.hasProject()) firstWorker.closeProject();
+        }
+        var secondWorker = new HeadlessProgramProvider();
+        assertTrue("saved project should be unlocked", secondWorker.openProject(
+                new File(temp.getRoot(), projectName + ".gpr").getAbsolutePath()));
+        try {
+            assertEquals("no in-memory program survives worker restart", 0,
+                    secondWorker.getAllOpenPrograms().length);
+            var reopened = secondWorker.openProgramFromProject(path);
+            assertEquals("retained", reopened.getOptions(Program.PROGRAM_INFO)
+                    .getString("worker restart marker", null));
+        } finally {
+            secondWorker.closeProject();
+        }
+    }
+
     @Test public void actualNativeTeImport() throws Exception {
         initializeGhidra();
         byte[] image = fixture(teFixture(),0x12);

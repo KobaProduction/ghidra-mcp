@@ -675,48 +675,51 @@ public class GhidraMCPHeadlessServer implements GhidraLaunchable {
             server = null;
         }
 
-        if (serverManager != null && serverManager.isConnected()) {
-            System.out.println("Disconnecting from Ghidra server...");
-            serverManager.disconnect();
-        }
-
+        // Persist project state before disconnecting the Ghidra server: remote
+        // checkouts may still need that connection to complete a save.
         if (programProvider != null) {
-            try {
-                // The router normally saves before closing its sessions, but
-                // Docker may terminate this JVM independently during reboot.
-                // Persist open project programs before releasing their handles.
-                // Never report a failed save as successful.
+            boolean saved = false;
+            for (int attempt = 1; attempt <= 3 && !saved; attempt++) {
                 try {
                     Response result = new ProgramScriptService(programProvider, threadingStrategy)
                             .saveAllOpenPrograms();
-                    String receipt = result.toJson();
-                    System.out.println("Shutdown program save receipt: " + receipt);
-                    if (result instanceof Response.Err ||
-                            (result instanceof Response.Ok ok &&
-                             ok.data() instanceof Map<?, ?> data &&
-                             !Boolean.TRUE.equals(data.get("success")))) {
-                        System.err.println("Shutdown program save was incomplete");
-                    }
+                    System.out.println("Shutdown program save attempt " + attempt + ": " + result.toJson());
+                    saved = HeadlessProgramProvider.allProgramsSaved(result);
                 } catch (Throwable saveError) {
-                    System.err.println("Shutdown program save failed: " + saveError);
+                    System.err.println("Shutdown program save attempt " + attempt + " failed: " + saveError);
                 }
-                System.out.println("Closing programs...");
-                programProvider.closeAllPrograms();
-            } finally {
-                // Release the .rep project lock. closeAllPrograms() only
-                // releases Program handles; the project lock acquired by
-                // GhidraProject.openProject() is freed by closeProject().
-                // Without this, even a clean shutdown leaves the project
-                // locked and the next /open_project (or GUI open) fails
-                // with "project is locked". try/finally so a release
-                // failure on one program doesn't skip the lock release.
-                System.out.println("Closing project...");
-                try {
-                    programProvider.closeProject();
-                } catch (Exception e) {
-                    System.err.println("Error closing project: " + e.getMessage());
+                if (!saved && attempt < 3) {
+                    try {
+                        Thread.sleep(1000L * attempt);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
                 }
             }
+            if (!saved) {
+                // The JVM is already terminating. There is no safe way to
+                // preserve unsaved in-memory analysis after process exit.
+                // Do not explicitly release dirty program handles as if saved.
+                System.err.println("CRITICAL: Ghidra project save failed on shutdown; "
+                        + "unsaved analysis may be lost when the JVM exits");
+            } else {
+                // Closing the project releases both program handles and the
+                // .rep lock; closing programs alone leaves the project locked.
+                try {
+                    programProvider.closeProject();
+                    if (programProvider.hasProject()) {
+                        System.err.println("CRITICAL: Ghidra project did not close cleanly");
+                    }
+                } catch (Exception closeError) {
+                    System.err.println("Error closing saved project: " + closeError);
+                }
+            }
+        }
+
+        if (serverManager != null && serverManager.isConnected()) {
+            System.out.println("Disconnecting from Ghidra server...");
+            serverManager.disconnect();
         }
 
         if (scriptingBundleHostAcquired) {

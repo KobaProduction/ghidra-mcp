@@ -56,18 +56,6 @@ RUN --mount=type=cache,id=ghidra-firmware-gradle,target=/root/.gradle,sharing=lo
     cd /opt; \
     rm -rf /tmp/ghidra-firmware-utils /tmp/firmware-utils.tar.gz
 
-# Install the project-local Sunplus SPHE audio-DSP language module and compile
-# its SLEIGH source as part of the immutable image. No runtime volume or
-# entrypoint mutation is required.
-COPY processors/SunplusSPHEAudioDSP /opt/ghidra/Ghidra/Processors/SunplusSPHEAudioDSP
-RUN set -eux; \
-    LANG_DIR=/opt/ghidra/Ghidra/Processors/SunplusSPHEAudioDSP/data/languages; \
-    /opt/ghidra/support/sleigh \
-      "$LANG_DIR/sunplus_sphe_audio_dsp.slaspec" \
-      "$LANG_DIR/sunplus_sphe_audio_dsp.sla"; \
-    chmod 0644 "$LANG_DIR/sunplus_sphe_audio_dsp.sla"; \
-    test -s "$LANG_DIR/sunplus_sphe_audio_dsp.sla"
-
 # Build the complete native C-generator fixes from the exact source bundled
 # with the Ghidra 12.1.3 distribution.  Installing SLEIGH alone is NOT enough:
 # the pinned PCM 256-target recovery, native unbounded branches and safe PM
@@ -150,6 +138,11 @@ RUN --mount=type=cache,id=ghidra-provider-maven,target=/root/.m2,sharing=locked 
     mvn -q install:install-file -Dfile=/opt/ghidra/Ghidra/Debug/Debugger-rmi-trace/lib/Debugger-rmi-trace.jar \
         -DgroupId=ghidra -DartifactId=Debugger-rmi-trace -Dversion=${GHIDRA_VERSION} -Dpackaging=jar
 
+# Application compilation is isolated from the expensive patched-Ghidra base.
+# Changing src/, pom.xml or lib/ must not invalidate the firmware, native
+# decompiler, PE patch, or installed Maven dependencies above.
+FROM builder AS plugin-builder
+
 # Copy source code
 WORKDIR /build
 COPY pom.xml .
@@ -178,6 +171,19 @@ RUN apt-get update && apt-get install -y \
 # Copy Ghidra from builder
 COPY --from=builder /opt/ghidra /opt/ghidra
 
+# Install the project-local Sunplus SPHE audio-DSP language module and compile
+# its SLEIGH source as part of the immutable image. No runtime volume or
+# entrypoint mutation is required.
+COPY processors/SunplusSPHEAudioDSP /opt/ghidra/Ghidra/Processors/SunplusSPHEAudioDSP
+RUN set -eux; \
+    LANG_DIR=/opt/ghidra/Ghidra/Processors/SunplusSPHEAudioDSP/data/languages; \
+    /opt/ghidra/support/sleigh \
+      "$LANG_DIR/sunplus_sphe_audio_dsp.slaspec" \
+      "$LANG_DIR/sunplus_sphe_audio_dsp.sla"; \
+    chmod 0644 "$LANG_DIR/sunplus_sphe_audio_dsp.sla"; \
+    test -s "$LANG_DIR/sunplus_sphe_audio_dsp.sla"
+
+
 # Set environment variables
 ENV GHIDRA_HOME=/opt/ghidra
 ENV GHIDRA_MCP_PORT=8089
@@ -188,9 +194,6 @@ ENV JAVA_OPTS="-Xmx4g -XX:+UseG1GC"
 # Create directories
 RUN mkdir -p /app /data /projects /artifacts/inbox /artifacts/exports /artifacts/scripts /tmp/ghidra-script-cache
 
-# Copy the built headless JAR (lib directory may not exist with system-scoped deps)
-# Copy the built JAR (naming may vary based on version)
-COPY --from=builder /build/target/GhidraMCP-*.jar /app/GhidraMCP.jar
 COPY ghidra_scripts /app/ghidra_scripts
 COPY docker/FirmwareUtilsSmoke.java /app/firmware-smoke/FirmwareUtilsSmoke.java
 COPY docker/CompactPeSmoke.java /app/firmware-smoke/CompactPeSmoke.java
@@ -226,13 +229,19 @@ RUN set -eux; \
     grep -Fq 'FirmwareUtilsSmoke.java> FIRMWARE_UTILS_SMOKE_PASS' "$SMOKE/smoke.log"; \
     grep -Fq 'CompactPeSmoke.java> COMPACT_PE_SMOKE_PASS' "$SMOKE/smoke.log"
 
+# These tests exercise Ghidra and its patches, not the MCP application JAR.
+# Run them before the JAR COPY so ordinary Java edits reuse their results.
+# Require the architecture smoke test PASS marker under the same runtime UID.
+RUN /bin/sh /app/sunplus-smoke.sh
+
+# The MCP JAR is deliberately copied after independent Ghidra smoke tests.
+COPY --from=plugin-builder /build/target/GhidraMCP-*.jar /app/GhidraMCP.jar
+
 # Exercise real first-analysis routing, native UUIDUtils, PEI typing and
 # readback in the shipped worker classpath. Never run the mutating helper.
 RUN --mount=type=bind,source=src/test/java/com/xebyte/headless/FirmwareAutoSmoke.java,target=/app/FirmwareAutoSmoke.java,ro \
     /app/entrypoint.sh --firmware-auto-smoke
 
-# Require the architecture smoke test PASS marker under the same runtime UID.
-RUN /bin/sh /app/sunplus-smoke.sh
 
 # Expose port
 EXPOSE 8089 8090 8091 8092 8093

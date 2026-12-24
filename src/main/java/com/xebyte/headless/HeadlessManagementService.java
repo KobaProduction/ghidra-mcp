@@ -439,9 +439,7 @@ public class HeadlessManagementService {
         if (!programProvider.hasProject()) {
             return Response.err("No project currently open");
         }
-        String projectName = programProvider.getProjectName();
-        programProvider.closeProject();
-        return Response.ok(JsonHelper.mapOf("success", true, "closed", projectName));
+        return programProvider.saveAndCloseProject();
     }
 
     @McpTool(path = "/load_program_from_project", method = "POST", description = "Load a program from the open project. Returns structured diagnostics on failure (available paths, server-binding state) so the operator can tell server-side-checkout-but-not-shared from path-typo from server-unreachable. See discussion #119.", category = "headless")

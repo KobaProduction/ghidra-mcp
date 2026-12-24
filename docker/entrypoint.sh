@@ -251,8 +251,37 @@ worker_control_loop() {
             pid=$(cat "${pid_file}" 2>/dev/null || true)
         fi
         if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
-            echo -e "${YELLOW}Emergency-restarting worker ${index} (pid ${pid})...${NC}"
-            kill -KILL "${pid}" 2>/dev/null || true
+            # A normal stop/restart must allow the JVM shutdown hook to flush
+            # project changes and release the Ghidra project lock. SIGKILL
+            # immediately discards dirty analysis state.
+            echo -e "${YELLOW}Gracefully stopping worker ${index} (pid ${pid})...${NC}"
+            kill -TERM "${pid}" 2>/dev/null || true
+            # Docker gives the container 180s; the JVM HTTP drain uses 120s.
+            # Leave time for the supervisor to reconcile the worker state.
+            local elapsed=0
+            while kill -0 "${pid}" 2>/dev/null && (( elapsed < 150 )); do
+                # A child zombie has already exited; wait -n in the supervisor
+                # will reap it. Do not spend the timeout waiting on a zombie.
+                local state
+                state=""
+                if [ -r "/proc/${pid}/stat" ]; then
+                    read -r _ _ state _ < "/proc/${pid}/stat" || true
+                fi
+                [[ "${state}" == Z* ]] && break
+                sleep 1
+                elapsed=$((elapsed + 1))
+            done
+            if kill -0 "${pid}" 2>/dev/null; then
+                local state
+                state=""
+                if [ -r "/proc/${pid}/stat" ]; then
+                    read -r _ _ state _ < "/proc/${pid}/stat" || true
+                fi
+                if [[ "${state}" != Z* ]]; then
+                    echo -e "${RED}Worker ${index} did not exit after 150s; forcing termination (unsaved data may be lost).${NC}"
+                    kill -KILL "${pid}" 2>/dev/null || true
+                fi
+            fi
         else
             echo -e "${YELLOW}Worker ${index} has no live pid; supervisor will reconcile on exit.${NC}"
         fi

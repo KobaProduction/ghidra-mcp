@@ -937,9 +937,15 @@ public class HeadlessProgramProvider implements ProgramProvider {
                 return false;
             }
 
-            // Close existing project if any
-            if (project != null) {
-                closeProject();
+            // Direct /open_project must not discard the active project's analysis.
+            if (hasProject()) {
+                com.xebyte.core.Response close = saveAndCloseProject();
+                if (!(close instanceof com.xebyte.core.Response.Ok ok)
+                        || !(ok.data() instanceof java.util.Map<?, ?> data)
+                        || !Boolean.TRUE.equals(data.get("success"))) {
+                    Msg.error(this, "Cannot replace active project: " + close.toJson());
+                    return false;
+                }
             }
 
             // Go through the low-level ProjectManager so we can pass
@@ -966,6 +972,36 @@ public class HeadlessProgramProvider implements ProgramProvider {
             Msg.error(this, "Error opening project: " + projectPath, e);
             return false;
         }
+    }
+
+    /** True only when the save operation explicitly confirms that every program was saved. */
+    static boolean allProgramsSaved(com.xebyte.core.Response result) {
+        return result instanceof com.xebyte.core.Response.Ok ok
+                && ok.data() instanceof java.util.Map<?, ?> data
+                && Boolean.TRUE.equals(data.get("success"))
+                && data.get("errors") instanceof java.util.List<?> errors
+                && errors.isEmpty();
+    }
+
+    /** Save all open programs before releasing the project lock. Never close on a failed save. */
+    public com.xebyte.core.Response saveAndCloseProject() {
+        if (!hasProject()) {
+            return com.xebyte.core.Response.err("No project currently open");
+        }
+        com.xebyte.core.Response result = new com.xebyte.core.ProgramScriptService(
+                this, new DirectThreadingStrategy()).saveAllOpenPrograms();
+        if (!allProgramsSaved(result)) {
+            return com.xebyte.core.Response.err("Project remains open: program save failed: "
+                    + result.toJson());
+        }
+        String name = getProjectName();
+        closeProject();
+        if (hasProject()) {
+            return com.xebyte.core.Response.err("Project close failed after saving: " + name);
+        }
+        return com.xebyte.core.Response.ok(
+                com.xebyte.core.JsonHelper.mapOf("success", true, "closed", name,
+                        "save_result", ((com.xebyte.core.Response.Ok) result).data()));
     }
 
     /**
