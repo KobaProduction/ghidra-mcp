@@ -311,6 +311,11 @@ trap 'cleanup; exit 0' SIGTERM SIGINT
 trap ':' SIGUSR1
 trap cleanup EXIT
 
+# Fail the container before advertising a ready control FIFO or respawning JVMs.
+if [[ -n "$GHIDRA_MCP_VALKEY_URL" || -n "$GHIDRA_MCP_CACHE_TTL_SECONDS" ]]; then
+    java -cp "$CLASSPATH" com.xebyte.headless.WorkerOperations "$PORT"
+fi
+
 setup_worker_control
 worker_control_loop &
 CONTROL_PID="$!"

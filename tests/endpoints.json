@@ -1,7 +1,7 @@
 {
   "version": "7.0.0",
   "description": "GhidraMCP REST API Endpoint Specification",
-  "total_endpoints": 293,
+  "total_endpoints": 295,
   "categories": {
     "listing": "List program data",
     "getter": "Get specific data",
@@ -1778,6 +1778,20 @@
       "category": "utility",
       "params": [],
       "description": "Health check endpoint for headless server"
+    },
+    {
+      "path": "/worker/operations",
+      "method": "GET",
+      "category": "utility",
+      "params": ["id", "result"],
+      "description": "Authenticated headless worker queue, operation status and cached native reply"
+    },
+    {
+      "path": "/worker/operations",
+      "method": "POST",
+      "category": "utility",
+      "params": ["id"],
+      "description": "Cancel a queued operation by UUID without interrupting running work"
     },
     {
       "path": "/import_data_types",

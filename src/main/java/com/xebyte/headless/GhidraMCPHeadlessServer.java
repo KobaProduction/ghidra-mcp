@@ -61,6 +61,9 @@ public class GhidraMCPHeadlessServer implements GhidraLaunchable {
     private static final String DEFAULT_BIND_ADDRESS = "127.0.0.1";
 
     private HttpServer server;
+    private WorkerOperations operations = new WorkerOperations();
+    private final java.util.concurrent.ExecutorService httpThreads =
+        java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
     private HeadlessProgramProvider programProvider;
     private DirectThreadingStrategy threadingStrategy;
     private int port = DEFAULT_PORT;
@@ -100,6 +103,7 @@ public class GhidraMCPHeadlessServer implements GhidraLaunchable {
     public void launch(GhidraApplicationLayout layout, String[] args) throws Exception {
         // Parse command line arguments
         parseArgs(args);
+        operations = new WorkerOperations(System.getenv(), port);
 
         // Initialize Ghidra in headless mode
         initializeGhidra(layout);
@@ -405,7 +409,7 @@ public class GhidraMCPHeadlessServer implements GhidraLaunchable {
         }
         server = HttpServer.create(new InetSocketAddress(bindAddress, port), 0);
         registerEndpoints();
-        server.setExecutor(java.util.concurrent.Executors.newFixedThreadPool(10));
+        server.setExecutor(httpThreads);
         server.start();
         running = true;
         System.out.println("HTTP server started on " + bindAddress + ":" + port);
@@ -419,6 +423,8 @@ public class GhidraMCPHeadlessServer implements GhidraLaunchable {
         // INFRASTRUCTURE ENDPOINTS (not in service layer)
         // ==========================================================================
 
+        safeContext(WorkerOperations.PATH, exchange ->
+            operations.control(exchange, parseQueryParams(exchange)));
         safeContext("/check_connection", exchange -> {
             sendResponse(exchange, "Connection OK - GhidraMCP Headless Server v" + VERSION);
         });
@@ -671,7 +677,9 @@ public class GhidraMCPHeadlessServer implements GhidraLaunchable {
             // handlers up to 120 seconds to finish before releasing programs
             // and the project lock. A two-second stop could close a project
             // while a save or analysis handler was still executing.
+            operations.closeAdmission();
             server.stop(120);
+            httpThreads.shutdown();
             server = null;
         }
 
@@ -778,7 +786,16 @@ public class GhidraMCPHeadlessServer implements GhidraLaunchable {
                     }
                 }
             }
-            handler.handle(exchange);
+            if (!exchange.getRequestURI().getPath().equals(path)) {
+                exchange.sendResponseHeaders(404, -1);
+                exchange.close();
+                return;
+            }
+            switch (path) {
+                case WorkerOperations.PATH, "/health", "/check_connection", "/mcp/schema", "/get_version" ->
+                    handler.handle(exchange);
+                default -> operations.handle(exchange, handler);
+            }
         });
     }
 
@@ -794,6 +811,7 @@ public class GhidraMCPHeadlessServer implements GhidraLaunchable {
 
     private void sendResponse(HttpExchange exchange, String response) throws IOException {
         byte[] bytes = response.getBytes(StandardCharsets.UTF_8);
+        if (operations.capture(bytes)) return;
         exchange.getResponseHeaders().set("Content-Type", "text/plain; charset=UTF-8");
         // No Access-Control-Allow-Origin: the bridge is a same-host CLI
         // client, not a browser. Emitting ACAO:* on a no-auth loopback

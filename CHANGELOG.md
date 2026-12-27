@@ -1,3 +1,16 @@
+## Headless worker operations
+
+- Decoupled admission from receipt retention and delivery of oversized replies.
+  Limited concurrent cache reads, bounded status reads and added recovery
+  after lost Valkey write acknowledgements. Expiry is fixed at completion.
+
+- Added optional Valkey receipt storage with strict startup checks and a
+  configurable 900-second default TTL shared with the memory backend.
+
+- Added bounded execution with aged priorities and authenticated UUID status,
+  queued cancellation and cached response retrieval. Connection loss alone
+  does not cancel a running handler or authorize a retry.
+
 ## Build performance
 
 - Headless `/close_project` now saves every open program before releasing project handles; failed saves keep the project open and return diagnostics.

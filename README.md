@@ -21,6 +21,60 @@ Install the ZIP from `build/distributions` using File > Install Extensions in Gh
 
 The Java transport discovers the active inventory from `/mcp/schema` on first use. Restart the transport after updating the engine. Only the engine's advertised tools are available. The former standalone project pool, lazy groups, external debugger and oracle proxies are retired. For multiple concurrent projects use Briareus Ghidra Hand. Native debugger routes depend on the Ghidra GUI and installed launchers.
 
+## Headless worker operations
+
+One JVM runs one native HTTP operation at a time. Health, metadata and the
+operation control route stay available while the execution lane is occupied.
+The pending queue accepts 32 entries and 64 MiB of pending request bodies.
+Waiting expires after 30 seconds. Set `X-Ghidra-Priority` to 0 (default),
+1 or 2. Equal ranks run in admission order. Each ten seconds waiting adds
+one rank to prevent starvation. Project routing, multi-step jobs, durable
+records and cross-worker reservations belong to the caller.
+
+Use a fresh `X-Ghidra-Operation-Id` UUID for each native call. A repeated UUID
+with identical method, raw URI, content type and body joins its original
+execution or returns the cached response. A different request with the same
+UUID returns HTTP 409. Clients without a UUID can still execute normally,
+but their replies are released immediately. No operation is replayed by
+the server after a worker restart.
+
+The same bearer authentication as native endpoints applies to these controls.
+
+- `GET /worker/operations` returns the worker generation and active and queued IDs.
+- `GET /worker/operations?id=<uuid>` reports queued, running, completed,
+  cancelled, queue_timeout, shutting_down or unknown, plus elapsed times.
+  Completed means the handler returned. Inspect the native reply for errors.
+- `GET /worker/operations?id=<uuid>&result=1` retrieves the original response.
+- `POST /worker/operations?id=<uuid>` cancels only waiting work. Running operations
+  continue to their own completion. Check the returned state.
+
+Tracked operations have a fixed TTL from completion. Set `GHIDRA_MCP_CACHE_TTL_SECONDS`
+(default 900, range 1–604800). Reads never extend it. The summary reports
+`cache_backend` and `cache_ttl_seconds`. Each JVM keeps up to 4096 detailed
+receipts. Evicting a receipt retains a compact ID guard until expiry. The number
+of guards scales with throughput and TTL. History does not consume queue slots.
+Responses over 64 MiB reach the original client with `X-Ghidra-Result-Cache: too_large`.
+Only their status is retained, with `result_available: false`.
+
+- Without `GHIDRA_MCP_VALKEY_URL`, responses use a 64 MiB in-memory budget.
+  Payloads may expire before their IDs. Restarting the JVM clears this cache.
+- Set `GHIDRA_MCP_VALKEY_URL=redis://valkey:6379/0` to require Valkey.
+  Use `rediss://` for TLS. Supply `GHIDRA_MCP_VALKEY_USERNAME` and
+  `GHIDRA_MCP_VALKEY_PASSWORD` through secrets. Set a unique
+  `GHIDRA_MCP_VALKEY_NAMESPACE` per deployment (default `ghidra-mcp`).
+  Each worker port must have a single owner in that namespace. Keep the
+  store private as responses can contain project data. Startup probes SET, GET
+  and GETRANGE. Status reads fetch at most 4352 bytes. Failed checks stop startup. Runtime failures return HTTP 503
+  (`cache_unavailable`) for affected requests. Restore connectivity and query
+  the ID before deciding how to recover. Each request opens fresh connections.
+  Completed receipts use SET NX PXAT with an absolute expiry fixed at completion.
+  Keep worker and Valkey clocks synchronized. These receipts survive
+  worker restarts while the key exists. Eviction or a Valkey reset can lose them.
+  Running work and the queue remain local. This cache cannot guarantee exactly-once execution.
+
+Treat a missing, expired or unknown receipt as unconfirmed. Never resend
+a write on the basis of an HTTP timeout. Poll the receipt by UUID instead.
+
 ## Verification and deployment
 
 See [testing](docs/TESTING.md), [Docker configurations](docker/README.md), [BSim and processor checks](tools/README.md), [security](SECURITY.md) and [contributing](CONTRIBUTING.md). The [combined route catalog](tests/endpoints.json) includes GUI and headless routes. The list returned by the connected engine is authoritative.

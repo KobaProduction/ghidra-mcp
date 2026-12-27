@@ -56,6 +56,7 @@ public class LiveEngineTest {
                     Thread.sleep(250);
                 }
             }
+            checkOperationReceipt(port,token);
             String name = "test-java-transport";
             String create = new Gson().toJson(Map.of("name",name,"parentDir",projects.toString()));
             assertTrue(invoke(engine,"create_project",create).getAsJsonObject().get("success").getAsBoolean());
@@ -89,6 +90,23 @@ public class LiveEngineTest {
         } finally {
             worker.destroy();
             if (!worker.waitFor(15,TimeUnit.SECONDS)) worker.destroyForcibly().waitFor();
+        }
+    }
+
+    private void checkOperationReceipt(int port,String token) throws Exception {
+        String base="http://127.0.0.1:"+port;
+        String id=UUID.randomUUID().toString();
+        try (var client=java.net.http.HttpClient.newHttpClient()) {
+            var body=java.net.http.HttpResponse.BodyHandlers.ofString();
+            var request=java.net.http.HttpRequest.newBuilder(URI.create(base+"/list_projects"))
+                .header("Authorization","Bearer "+token).header("X-Ghidra-Operation-Id",id).build();
+            var original=client.send(request,body);
+            assertEquals(200,original.statusCode());
+            var get=java.net.http.HttpRequest.newBuilder(URI.create(base+"/worker/operations?id="+id+"&result=1"));
+            assertEquals(401,client.send(get.build(),body).statusCode());
+            var receipt=client.send(get.header("Authorization","Bearer "+token).build(),body);
+            assertEquals(200,receipt.statusCode());
+            assertEquals(original.body(),receipt.body());
         }
     }
 }
