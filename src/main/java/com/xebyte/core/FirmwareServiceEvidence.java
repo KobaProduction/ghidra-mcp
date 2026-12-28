@@ -43,6 +43,15 @@ final class FirmwareServiceEvidence {
     private static final int MAX_CALL_BYTES = (MAX_DESCRIPTORS + 1) * MAX_RECORD_BYTES;
     private static final int MAX_BYTES = 4 * 1024 * 1024;
     private record Service(String family, String role, int argument, int arity, boolean descriptor) {}
+
+    static String checkedRole(Map<String,Object> row) {
+        var service = row.get("service") instanceof String name ? SERVICES.get(name) : null;
+        if (service == null || !"typed_static_service_call".equals(row.get("kind"))
+                || !service.family().equals(row.get("family")) || !service.role().equals(row.get("role")))
+            throw new IllegalArgumentException("Invalid firmware service role");
+        return service.role();
+    }
+
     private static final Map<String,Service> SERVICES = Map.ofEntries(
         Map.entry("EFI_INSTALL_MULTIPLE_PROTOCOL_INTERFACES", new Service("protocol","producer",1,1,false)),
         Map.entry("EFI_REGISTER_PROTOCOL_NOTIFY", new Service("protocol","observer",0,3,false)),

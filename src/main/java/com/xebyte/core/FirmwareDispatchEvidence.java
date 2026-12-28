@@ -84,13 +84,21 @@ final class FirmwareDispatchEvidence {
         return result;
     }
 
+    static String predicateFamily(Map<?,?> expression) {
+        if (!"predicate".equals(expression.get("form"))) return "";
+        return switch (String.valueOf(expression.get("phase"))) {
+            case "PEI" -> "ppi";
+            case "DXE" -> "protocol";
+            default -> "";
+        };
+    }
+
     static List<Map<String,Object>> producers(Inventory source,Inventory target,List<Map<String,Object>> observations) {
         if(source.container().isEmpty() || !source.container().equals(target.container())) return List.of();
         var result=new ArrayList<Map<String,Object>>();
         for(var row:source.expressions()) {
             var expression=(Map<?,?>)row.get("expression");
-            if(!"predicate".equals(expression.get("form"))) continue;
-            String family=switch(String.valueOf(expression.get("phase"))) {case "PEI"->"ppi";case "DXE"->"protocol";default->"";};
+            String family=predicateFamily(expression);
             if(family.isEmpty()) continue;
             var guids=new TreeSet<String>();
             for(Object term:(List<?>)expression.get("instructions")) {

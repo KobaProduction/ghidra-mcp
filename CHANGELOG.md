@@ -1,3 +1,9 @@
+## Firmware dependency planning
+
+- Include service GUIDs verified from ABI arguments when selecting module pairs
+  for PPI, protocol and DEPEX checks. Notifications do not count as consumers.
+  Candidate selection does not imply a resolved call or satisfied dispatch condition.
+
 ## Headless worker operations
 
 - Decoupled admission from receipt retention and delivery of oversized replies.

@@ -90,6 +90,72 @@ public class FirmwareServiceEvidenceTest {
         } finally {builder.dispose();}
     }
 
+    private String saveAbiOnly(GhidraProject project, String name) throws Exception {
+        var p = project.openProgram("/", name, false);
+        try {
+            var tx = new com.xebyte.headless.DirectThreadingStrategy();
+            var saved = tx.executeWrite(p, "scan typed service",
+                () -> FirmwareServiceEvidence.analyze(p, SCOPE, false));
+            var evidence = FirmwareServiceEvidence.records(p, SCOPE, (String)saved.get("evidence_sha256"));
+            assertEquals(1, evidence.size());
+            // Replay the ABI-only representation at the same native call and GUID bytes.
+            tx.executeWrite(p, "remove listing type", () -> {
+                var at = p.getAddressFactory().getAddress("0x1000");
+                p.getListing().clearCodeUnits(at, at.add(15), false);
+                var row = new java.util.LinkedHashMap<>(evidence.getFirst());
+                row.put("guid_evidence_kind", "native_abi_guid_argument_bytes");
+                var map = p.getUsrPropertyManager().getStringPropertyMap("BriareusFirmwareServices.v1." + SCOPE);
+                map.add(map.getPropertyIterator().next(), JsonHelper.toJson(row));
+                return null;
+            });
+            assertEquals(List.of(), FirmwareGuidRelations.collect(p, SCOPE).get("observations"));
+            project.save(p);
+            return FirmwareServiceEvidence.read(p, SCOPE, null).digest();
+        } finally {
+            project.close(p);
+        }
+    }
+
+    @Test public void abiOnlyPairIsPlannedAndVerifiedAfterReopen() throws Exception {
+        String root = temp.getRoot().getAbsolutePath();
+        var project = GhidraProject.createProject(root, "abi-pairs", false);
+        project.setDeleteOnClose(false);
+        String consumer, producer;
+        try {
+            saveFixture(project, "consumer.efi", false);
+            saveFixture(project, "producer.efi", true);
+            consumer = saveAbiOnly(project, "consumer.efi");
+            producer = saveAbiOnly(project, "producer.efi");
+        } finally { project.close(); }
+        project = GhidraProject.openProject(root, "abi-pairs");
+        try {
+            var owner = new FirmwareRelationRun();
+            var strategy = new com.xebyte.headless.DirectThreadingStrategy();
+            var data = project.getProjectData();
+            var args = JsonHelper.mapOf("services", false, "refresh", List.of(), "programs", List.of(
+                JsonHelper.mapOf("path", "/consumer.efi"), JsonHelper.mapOf("path", "/producer.efi")));
+            var disabled = owner.request(data, strategy, SCOPE, JsonHelper.toJson(args));
+            assertEquals(0, disabled.get("pairs"));
+            args.put("services", true);
+            args.put("programs", List.of(
+                JsonHelper.mapOf("path", "/consumer.efi", "service_sha256", consumer),
+                JsonHelper.mapOf("path", "/producer.efi", "service_sha256", producer)));
+            for (var refresh : List.of(List.of(), List.of("/producer.efi"))) {
+                args.put("refresh", refresh);
+                var plan = owner.request(data, strategy, SCOPE, JsonHelper.toJson(args));
+                assertEquals(1, plan.get("pairs"));
+                var step = JsonHelper.toJson(JsonHelper.mapOf("cursor", plan.get("cursor")));
+                var result = owner.request(data, strategy, SCOPE, step);
+                assertEquals(true, result.get("verified"));
+                assertEquals(0, result.get("source"));
+                assertEquals(List.of(List.of(1, 0, 1)), result.get("edges"));
+                assertEquals(0, result.get("relation_count"));
+                assertEquals(0, result.get("resolved_calls"));
+                assertFalse(result.containsKey("cursor"));
+            }
+        } finally { project.close(); }
+    }
+
     @Test public void typedGuidsAndDescriptorsRequireStableStorage() throws Exception {
         String root=temp.getRoot().getAbsolutePath();
         var project=GhidraProject.createProject(root,"test-mutable-arguments",false);

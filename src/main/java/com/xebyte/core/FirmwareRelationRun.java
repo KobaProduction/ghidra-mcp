@@ -191,6 +191,7 @@ final class FirmwareRelationRun {
 
         private final class Index {
             final Map<String,BitSet> byGuid = new HashMap<>();
+            final FirmwareServiceIndex serviceIndex = new FirmwareServiceIndex();
             final Map<FileGuid,BitSet> byFile = new HashMap<>();
             final Map<Integer,FirmwareDispatchEvidence.Inventory> dispatch = new HashMap<>();
 
@@ -199,6 +200,7 @@ final class FirmwareRelationRun {
                     byGuid.computeIfAbsent((String)row.get("guid"), k -> new BitSet()).set(i);
                 var fw = m.cached.firmware;
                 dispatchComplete &= fw.complete();
+                if (services) observations += serviceIndex.add(i, fw.container(), m.cached.services);
                 observations += m.cached.rows.size() + fw.orderGuids().size() + fw.pushGuids().size();
                 if (!fw.container().isEmpty()) {
                     byFile.computeIfAbsent(new FileGuid(fw.container(), fw.fileGuid()), k -> new BitSet()).set(i);
@@ -222,6 +224,7 @@ final class FirmwareRelationRun {
             void finish(BitSet changed) {
                 for (var group : byGuid.values())
                     group.stream().forEach(i -> modules.get(i).targets.or(group));
+                if (services) serviceIndex.link(i -> modules.get(i).targets);
                 dispatch.forEach((i, fw) -> {
                     var targets = modules.get(i).targets;
                     for (var guid : fw.orderGuids()) {
@@ -229,6 +232,7 @@ final class FirmwareRelationRun {
                         if (group == null) dispatchComplete = false;
                         else targets.or(group);
                     }
+                    if (services) serviceIndex.dispatch(fw, targets);
                     if (services) for (var guid : fw.pushGuids()) {
                         var group = byGuid.get(guid);
                         if (group != null) targets.or(group);
