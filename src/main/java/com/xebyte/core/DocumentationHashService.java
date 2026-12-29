@@ -438,6 +438,11 @@ public class DocumentationHashService {
                 "labels", labelsList,
                 "completeness_score", completenessScore
             );
+            var file = program.getDomainFile();
+            if (file != null) {
+                documentation.put("source_path", file.getPathname());
+                documentation.put("file_id", file.getFileID());
+            }
             if (traceReference != null && !traceReference.isBlank()) {
                 documentation.put("trace_proof", FunctionTraceEvidence.check(
                         programProvider.getProject(), program, func, traceReference));
@@ -495,6 +500,12 @@ public class DocumentationHashService {
             String returnType = ServiceUtils.extractJsonString(jsonBody, "return_type");
             String callingConvention = ServiceUtils.extractJsonString(jsonBody, "calling_convention");
             String plateComment = ServiceUtils.extractJsonString(jsonBody, "plate_comment");
+            var input = com.google.gson.JsonParser.parseString(jsonBody).getAsJsonObject();
+            boolean guarded = input.has("expected_native_name") || input.has("previous");
+            if (guarded && !input.has("expected_native_name"))
+                return Response.err("Expected native name required");
+            if (!guarded && plateComment != null && plateComment.startsWith("BRIAREUS_EVIDENCE_V1:"))
+                return Response.err("Semantic annotations require the original name and comment");
 
             if (targetAddress == null) {
                 return Response.err("target_address is required");
@@ -518,12 +529,21 @@ public class DocumentationHashService {
                 SwingUtilities.invokeAndWait(() -> {
                     int tx = program.startTransaction("Apply Function Documentation");
                     try {
+                        if (guarded) {
+                            var file = program.getDomainFile();
+                            if (file == null || !input.has("file_id") || !input.has("source_path") ||
+                                    !input.get("file_id").getAsString().equals(file.getFileID()) ||
+                                    !input.get("source_path").getAsString().equals(file.getPathname()))
+                                throw new IllegalStateException("Program identity changed");
+                            FunctionAnnotationBatch.checkOriginal(func, input);
+                        }
                         // Apply function name
                         if (functionName != null && !functionName.isEmpty() && !functionName.equals(func.getName())) {
                             try {
                                 func.setName(functionName, SourceType.USER_DEFINED);
                                 changesApplied.incrementAndGet();
                             } catch (Exception e) {
+                                if (guarded) throw e;
                                 Msg.warn(this, "Could not set function name: " + e.getMessage());
                             }
                         }

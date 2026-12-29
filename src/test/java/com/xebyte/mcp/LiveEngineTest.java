@@ -86,10 +86,29 @@ public class LiveEngineTest {
             JsonObject reopened = invoke(engine,"list_project_files",folder).getAsJsonObject();
             assertEquals("test-renamed",reopened.get("project_name").getAsString());
             assertEquals("preserved.bin",reopened.getAsJsonArray("files").get(0).getAsJsonObject().get("name").getAsString());
+            checkClosedProgramSnapshot(engine);
             invoke(engine,"close_project","{}");
         } finally {
             worker.destroy();
             if (!worker.waitFor(15,TimeUnit.SECONDS)) worker.destroyForcibly().waitFor();
+        }
+    }
+
+    private void checkClosedProgramSnapshot(EngineTools engine) throws Exception {
+        String scope = new Gson().toJson(Map.of("paths", List.of("/preserved.bin", "/missing.bin"),
+                "exclude", List.of(), "after", ""));
+        String args = new Gson().toJson(Map.of("program_tree", "/", "json_body", scope));
+        for (String source : List.of("read_only", "cache")) {
+            JsonArray rows = invoke(engine, "project_function_snapshot", args)
+                    .getAsJsonObject().getAsJsonArray("modules");
+            assertEquals(2, rows.size());
+            assertTrue(rows.get(0).getAsJsonObject().has("unavailable"));
+            JsonObject module = rows.get(1).getAsJsonObject();
+            assertEquals(source, module.get("source").getAsString());
+            assertEquals("/preserved.bin", module.get("path").getAsString());
+            assertTrue(module.has("functions"));
+            assertEquals(0, invoke(engine, "list_open_programs", "{}")
+                    .getAsJsonObject().getAsJsonArray("programs").size());
         }
     }
 

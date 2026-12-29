@@ -1,3 +1,17 @@
+## Native project statistics and annotations
+
+- Read function metadata from open programs or scoped, read-only domain objects.
+  Cache unchanged closed files and recheck saved trace evidence on every scan.
+  Large modules return numbered parts. Cursors expire after five idle minutes,
+  and changes during a scan invalidate the affected module.
+- Support conditional annotation transactions, per-item verification and one
+  program save per completed batch. Persist the request digest and applied
+  indices with the program to reconcile interrupted calls. Require the previous
+  receipt before accepting each slice, and retain completed all-rejected requests.
+  Single annotations pin the exact project path and domain file ID returned by
+  the initial documentation read. The transaction verifies both identifiers,
+  the original function name and comment before making any change.
+
 ## Firmware dependency planning
 
 - Include service GUIDs verified from ABI arguments when selecting module pairs

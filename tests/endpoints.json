@@ -1,7 +1,7 @@
 {
   "version": "7.0.0",
   "description": "GhidraMCP REST API Endpoint Specification",
-  "total_endpoints": 295,
+  "total_endpoints": 298,
   "categories": {
     "listing": "List program data",
     "getter": "Get specific data",
@@ -394,6 +394,16 @@
         "program"
       ],
       "description": "Apply all documentation to a function in one call"
+    },
+    {
+      "path": "/batch_function_annotations",
+      "method": "POST",
+      "category": "documentation",
+      "params": [
+        "json_body",
+        "program"
+      ],
+      "description": "Conditionally apply native documentation and save the selected module. Checks expected_applied before writing."
     },
     {
       "path": "/batch_get_comments",
@@ -2335,6 +2345,16 @@
       "description": "Get detailed project info including running tools and open programs"
     },
     {
+      "path": "/project_function_snapshot",
+      "method": "POST",
+      "category": "documentation",
+      "params": [
+        "json_body",
+        "program_tree"
+      ],
+      "description": "Read a bounded page of native function metadata under a project folder; combine part rows through final"
+    },
+    {
       "path": "/prompt_policy",
       "method": "POST",
       "category": "system",
@@ -2354,6 +2374,16 @@
         "verify_only"
       ],
       "description": "Propagate verified UEFI entry service-table pointers using bounded native SSA and exact writes, preserving existing types. No interface-call inference."
+    },
+    {
+      "path": "/read_function_annotations",
+      "method": "POST",
+      "category": "documentation",
+      "params": [
+        "json_body",
+        "program"
+      ],
+      "description": "Read exact annotation targets and evidence without decompilation"
     },
     {
       "path": "/read_memory",

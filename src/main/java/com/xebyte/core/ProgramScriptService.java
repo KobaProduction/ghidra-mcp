@@ -45,6 +45,31 @@ public class ProgramScriptService {
     private static final int MAX_SCRIPT_TIMEOUT_SECONDS = 1800;
 
     private final ProgramProvider programProvider;
+    private final ProjectFunctionSnapshot functionSnapshot = new ProjectFunctionSnapshot();
+
+    @McpTool(path = "/project_function_snapshot", method = "POST",
+            description = "Read a bounded page of native function metadata under a project folder; combine part rows through final", category = "documentation")
+    public Response projectFunctionSnapshot(
+            @Param(value = "program_tree", description = "Absolute project folder") String tree,
+            @Param(value = "json_body", source = ParamSource.BODY) String body) {
+        return functionSnapshot.page(programProvider, tree, body);
+    }
+
+    @McpTool(path = "/read_function_annotations", method = "POST",
+            description = "Read exact annotation targets and evidence without decompilation", category = "documentation")
+    public Response readFunctionAnnotations(
+            @Param(value = "program", description = "Exact open program path") String path,
+            @Param(value = "json_body", source = ParamSource.BODY) String body) {
+        return FunctionAnnotationBatch.run(programProvider, path, body, null);
+    }
+
+    @McpTool(path = "/batch_function_annotations", method = "POST",
+            description = "Conditionally apply native documentation and save the selected module. Checks expected_applied before writing.", category = "documentation")
+    public Response batchFunctionAnnotations(
+            @Param(value = "program", description = "Exact open program path") String path,
+            @Param(value = "json_body", source = ParamSource.BODY) String body) {
+        return FunctionAnnotationBatch.run(programProvider, path, body, this);
+    }
     private final ThreadingStrategy threadingStrategy;
     private static final String AUTO_ANALYSIS_COMPLETION_MESSAGE = "Auto-analysis completed";
     private static final Object SCRIPT_BUNDLE_HOST_LOCK = new Object();
