@@ -45,7 +45,7 @@ public class FunctionServiceThisTypeTest extends TestCase {
         assertTrue("setDecompilerVariableType body not found", m.find());
         String body = m.group();
         assertTrue(body.contains("\"this\".equals(variableName)"));
-        assertTrue(body.contains("setFunctionThisType(functionAddress, newType, programName, fileId)"));
+        assertTrue(body.contains("setFunctionThisType(functionAddress, newType, programName, fileId, expectedType)"));
     }
 
     public void testSetFunctionThisTypeUsesClassNamespaceAssociation() throws IOException {
@@ -57,12 +57,13 @@ public class FunctionServiceThisTypeTest extends TestCase {
                 Pattern.MULTILINE);
         Matcher m = block.matcher(src);
         assertTrue("setFunctionThisType body not found", m.find());
-        assertTrue(m.group().contains("return setFunctionThisType(functionAddrStr, thisType, programName, null);"));
+        assertTrue(m.group().contains("return setFunctionThisType(functionAddrStr, thisType, programName, null, null);"));
         Matcher guarded = Pattern.compile(
                 "private Response setFunctionThisType\\([\\s\\S]*?\\n    \\}").matcher(src);
         assertTrue("guarded setFunctionThisType body not found", guarded.find());
         String body = guarded.group();
         assertTrue(body.contains("new EditorTarget.Guard(programName, fileId).function(program, addr)"));
+        assertTrue(body.contains("EditorTarget.checkVariableType(func, \"this\", expectedType)"));
         // The auto-'this' is immutable; its type is derived from the function's parent Class
         // namespace (auto-storage). The proper implementation re-parents the function into a
         // GhidraClass rather than retyping the auto-parameter or using custom storage.

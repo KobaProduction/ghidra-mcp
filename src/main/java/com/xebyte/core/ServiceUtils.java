@@ -529,15 +529,22 @@ public final class ServiceUtils {
      * Returns null if no function is found.
      */
     public static Function resolveFunction(Program program, String functionRef) {
+        return resolveFunction(program, functionRef, false);
+    }
+
+    /** Structured views require an exact entry or an unambiguous symbol.
+     * Never follow an interior address to a containing function. */
+    static Function resolveFunction(Program program, String functionRef, boolean exact) {
         if (functionRef == null || functionRef.trim().isEmpty()) return null;
         functionRef = functionRef.trim();
 
         // Try as address first (parseAddress never throws)
         Address addr = parseAddress(program, functionRef);
         if (addr != null) {
-            Function func = getFunctionForAddress(program, addr);
+            Function func = exact ? program.getFunctionManager().getFunctionAt(addr) : getFunctionForAddress(program, addr);
             if (func != null) return func;
         }
+        if (exact && (functionRef.contains(":") || functionRef.matches("(?i)0x[0-9a-f]+|[0-9]+"))) return null;
         // Clear lastParseError before the name-lookup path so a failed address parse
         // doesn't leave a misleading error on the thread-local if name lookup also fails.
         lastParseError.remove();
@@ -546,15 +553,18 @@ public final class ServiceUtils {
         FunctionManager funcManager = program.getFunctionManager();
         SymbolTable symbolTable = program.getSymbolTable();
         SymbolIterator symbols = symbolTable.getSymbols(functionRef);
+        Function found = null;
         while (symbols.hasNext()) {
             Symbol symbol = symbols.next();
             if (symbol.getSymbolType() == SymbolType.FUNCTION) {
                 Function func = funcManager.getFunctionAt(symbol.getAddress());
-                if (func != null) return func;
+                if (func == null) continue;
+                if (!exact) return func;
+                if (found != null) return null;
+                found = func;
             }
         }
-
-        return null;
+        return found;
     }
 
     // ========================================================================
@@ -593,6 +603,21 @@ public final class ServiceUtils {
     // ========================================================================
     // Program Resolution
     // ========================================================================
+
+    /** Exact open handle only. GUI getProgram may open a closed file on demand. */
+    static Program findOpenProgram(ProgramProvider provider, String path) {
+        if (path == null || !path.startsWith("/") || !SecurityConfig.getInstance().isPathInProjectScope(path))
+            return null;
+        Program found = null;
+        for (Program candidate : provider.getAllOpenPrograms()) {
+            if (candidate.isClosed()) continue;
+            var file = candidate.getDomainFile();
+            if (file == null || !path.equals(file.getPathname())) continue;
+            if (found != null && found != candidate) return null;
+            found = candidate;
+        }
+        return found;
+    }
 
     /**
      * Generate a JSON error response for when a program cannot be found.

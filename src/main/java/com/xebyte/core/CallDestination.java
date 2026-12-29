@@ -45,21 +45,23 @@ final class CallDestination {
         row.put("kind", "external");
         row.put("library", library);
         if (location.getLabel() != null) row.put("name", location.getLabel());
+        row.put("import_name", row.get("name"));
         String path = source.getExternalManager().getExternalLibraryPath(library);
-        if (path == null || !path.startsWith("/") || path.equals(source.getDomainFile().getPathname()))
+        if (path == null || !path.startsWith("/") || !SecurityConfig.getInstance().isPathInProjectScope(path)
+                || path.equals(source.getDomainFile().getPathname()))
             return unavailable(row, "external", "library_unmapped");
         var project = source.getDomainFile().getProjectLocator();
-        if (project == null || provider.getProject() == null ||
-                !project.equals(provider.getProject().getProjectLocator()))
+        var active = provider.getProject();
+        if (project == null || active == null || !project.equals(active.getProjectLocator()))
             return unavailable(row, "external", "project_unavailable");
-        var file = provider.getProject().getProjectData().getFile(path);
+        var file = active.getProjectData().getFile(path);
         if (file == null || !file.getPathname().equals(path))
             return unavailable(row, "external", "missing_program");
         String identity = file.getFileID();
         if (identity == null || identity.isBlank()) return unavailable(row, "external", "program_changed");
         row.put("program", path);
         row.put("file_id", identity);
-        Program target = provider.getProgram(path);
+        Program target = ServiceUtils.findOpenProgram(provider, path);
         if (target == null || target.isClosed()) return unavailable(row, "external", "program_closed");
         var opened = target.getDomainFile();
         if (!path.equals(opened.getPathname()) || !project.equals(opened.getProjectLocator()) ||

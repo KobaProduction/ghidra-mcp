@@ -1,7 +1,7 @@
 ## Native function editor and call navigation
 
-- Single-function `decompile_function` with `structured=true` requires an exact
-  function entry address and returns the exact
+- Single-function `decompile_function` with `structured=true` accepts a unique
+  function name or exact entry address. It retains `decompiled` and returns the exact
   project path, file ID, qualified entry address, signature, pseudocode, calls
   and callers. Call spans use 1-based lines and 0-based UTF-16 offsets with an
   exclusive end. Listing-only calls have no span. Check `calls_truncated` and
@@ -12,7 +12,10 @@
   or a unique exact export in the mapped program. Unresolved calls report a
   reason without a fabricated address. The reader never opens other programs.
   Resolved links, mapped closed targets and callers include the destination
-  file ID. Recheck that ID, path and address after following a link.
+  file ID. Recheck that ID, path and address after following a link. External
+  links retain `import_name` when the resolved function has a different name.
+  TCP and UDS GUI lookups use the active project and leave closed libraries
+  closed. UDS rejects ambiguous program names and requires exact absolute paths.
 - `list_functions_enhanced` accepts a case-insensitive name or address filter
   before pagination. `get_comment` also returns program, file ID and full address.
   Supply `file_id` and `previous` to `set_comment`, or `file_id` and
@@ -23,7 +26,12 @@
 - Supply `file_id` and the absolute program path to `create_label`,
   `set_function_prototype`, `set_variable_type` and `rename_variables` for
   transaction-time identity checks, including individual variable retries.
-  Existing callers can continue omitting the ID.
+  Existing callers can continue omitting the ID. With the ID, pass
+  `expected_prototype` (structured signature) or `expected_type` (listed
+  variable type) to reject stale values in the transaction. For functions
+  without pseudocode, `get_function_by_address` exposes the same `prototype`,
+  `address_full`, `program` and `file_id`. Open-program listings and individual
+  saves include the file ID and project path.
 
 ## Native project statistics and annotations
 
@@ -32,9 +40,14 @@
   Large modules return numbered parts. Cursors expire after five idle minutes,
   and changes during a scan invalidate the affected module.
 - Support conditional annotation transactions, per-item verification and one
-  program save per completed batch. Persist the request digest and applied
-  indices with the program to reconcile interrupted calls. Require the previous
-  receipt before accepting each slice, and retain completed all-rejected requests.
+  program save per completed batch. Serialize receipt reads through save per
+  file. Persist accepted and rejected indices so interrupted retries cannot
+  overwrite another user's edits. The Hand sends `expected_applied` and
+  `expected_attempted` before each slice. The direct MCP catalog excludes
+  the two annotation transports and project snapshot route. They remain
+  available to the Hand through the native HTTP schema.
+- Both single and batch traced writes compare the full saved event proof
+  with the submitted evidence and marker inside the program transaction.
   Single annotations pin the exact project path and domain file ID returned by
   the initial documentation read. The transaction verifies both identifiers,
   the original function name and comment before making any change.

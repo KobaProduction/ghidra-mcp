@@ -44,6 +44,7 @@ final class FunctionNavigation {
                 "name", function.getName(), "program", file.getPathname(), "file_id", file.getFileID(),
                 "address", function.getEntryPoint().toString(true),
                 "signature", function.getPrototypeString(true, true),
+                "decompiled", result.getDecompiledFunction().getC(),
                 "pseudocode", code, "calls", calls, "callers", callers,
                 "calls_truncated", callsTruncated, "callers_truncated", callersTruncated));
     }

@@ -403,7 +403,7 @@
         "json_body",
         "program"
       ],
-      "description": "Conditionally apply native documentation and save the selected module. Checks expected_applied before writing."
+      "description": "Conditionally apply native documentation and save the selected module. Checks expected_applied and expected_attempted before writing. Requires trace_proof for traced edits and reports attempted per item."
     },
     {
       "path": "/batch_get_comments",
@@ -947,7 +947,7 @@
         "timeout",
         "structured"
       ],
-      "description": "Decompile a function. Single structured mode requires an exact entry address and includes verified call links, file IDs, source spans and callers."
+      "description": "Decompile a function. Single structured mode accepts a unique name or exact entry address and includes verified call links, file IDs, source spans and callers."
     },
     {
       "path": "/delete_bookmark",
@@ -3026,7 +3026,8 @@
         "prototype",
         "calling_convention",
         "program",
-        "file_id"
+        "file_id",
+        "expected_prototype"
       ],
       "description": "Set function prototype (return type, param types, calling convention). NOTE: the function name in the prototype string does NOT rename the function â€” call rename_function separately if needed."
     },
@@ -3140,7 +3141,8 @@
         "variable_name",
         "new_type",
         "program",
-        "file_id"
+        "file_id",
+        "expected_type"
       ],
       "description": "Set the data type of a function variable (local OR parameter) by name at the decompiler (high-level) layer. Pass variable_name='this' to type a __thiscall/__fastcall implicit this. Replaces set_local_variable_type / set_parameter_type / set_decompiler_variable_type."
     },

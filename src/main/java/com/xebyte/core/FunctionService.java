@@ -160,7 +160,7 @@ public class FunctionService {
                    description = "Bulk mode: comma-separated function references (names or addresses). When set, address is ignored.") String functionsParam,
             @Param(value = "program", description = "Target program name (omit to use the active program — always specify when multiple programs are open)", defaultValue = "") String programName,
             @Param(value = "timeout", defaultValue = "60", description = "Decompile timeout in seconds") int timeoutSeconds,
-            @Param(value = "structured", defaultValue = "false", description = "Single: exact function entry address required. Returns pseudocode with per-call source spans, destinations and callers. Bulk: name, address and decompiled text per successful entry.") boolean structured) {
+            @Param(value = "structured", defaultValue = "false", description = "Single: unique function name or exact entry address. Returns pseudocode with per-call source spans, destinations and callers. Bulk: name, address and decompiled text per successful entry.") boolean structured) {
         ServiceUtils.ProgramOrError pe = ServiceUtils.getProgramOrError(programProvider, programName);
         if (pe.hasError()) return pe.error();
         Program program = pe.program();
@@ -178,16 +178,10 @@ public class FunctionService {
 
         DecompInterface decomp = null;
         try {
-            Function func;
-            if (structured) {
-                Address entry = ServiceUtils.parseAddress(program, addressStr);
-                if (entry == null) return Response.err(ServiceUtils.getLastParseError());
-                func = program.getFunctionManager().getFunctionAt(entry);
-                if (func == null) return Response.err("No function entry at " + addressStr);
-            } else {
-                func = ServiceUtils.resolveFunction(program, addressStr);
-                if (func == null) return Response.err("No function found for " + addressStr);
-            }
+            Function func = ServiceUtils.resolveFunction(program, addressStr, structured);
+            if (func == null) return Response.err(structured
+                    ? "No unique function entry for " + addressStr
+                    : "No function found for " + addressStr);
 
             decomp = ServiceUtils.createConfiguredDecompiler(program);
             DecompileResults decompResult = decomp.decompileFunction(func, timeoutSeconds, new ConsoleTaskMonitor());
@@ -544,6 +538,11 @@ public class FunctionService {
             out.put("name", func.getName());
             out.put("address", func.getEntryPoint().toString(false));
             out.put("signature", func.getSignature().getPrototypeString());
+            out.put("prototype", func.getPrototypeString(true, true));
+            out.put("address_full", func.getEntryPoint().toString(true));
+            var file = program.getDomainFile();
+            out.put("program", file == null ? null : file.getPathname());
+            out.put("file_id", file == null ? null : file.getFileID());
             out.put("entry_point", func.getEntryPoint().toString(false));
             out.put("body_start", func.getBody().getMinAddress().toString(false));
             out.put("body_end", func.getBody().getMaxAddress().toString(false));
@@ -1001,11 +1000,11 @@ public class FunctionService {
      * Set a function's prototype with calling convention and program name support.
      */
     public PrototypeResult setFunctionPrototype(String functionAddrStr, String prototype, String callingConvention, String programName) {
-        return setFunctionPrototype(functionAddrStr, prototype, callingConvention, programName, null);
+        return setFunctionPrototype(functionAddrStr, prototype, callingConvention, programName, null, null);
     }
 
     private PrototypeResult setFunctionPrototype(String functionAddrStr, String prototype, String callingConvention,
-            String programName, String fileId) {
+            String programName, String fileId, String expectedPrototype) {
         // Input validation
         ServiceUtils.ProgramOrError pe = ServiceUtils.getProgramOrError(programProvider, programName);
         if (pe.hasError()) return new PrototypeResult(false, pe.error().toJson());
@@ -1036,7 +1035,7 @@ public class FunctionService {
         try {
             threadingStrategy.executeRead(() -> {
                 applyFunctionPrototype(program, functionAddrStr, finalPrototype, finalConvention, success, errorMessage,
-                        new EditorTarget.Guard(programName, fileId));
+                        new EditorTarget.Guard(programName, fileId), expectedPrototype);
                 return null;
             });
         } catch (Exception e) {
@@ -1063,8 +1062,12 @@ public class FunctionService {
             @Param(value = "calling_convention", source = ParamSource.BODY, defaultValue = "") String callingConvention,
             @Param(value = "program", description = "Target program name", defaultValue = "") String programName,
             @Param(value = "file_id", source = ParamSource.BODY, defaultValue = "",
-                   description = "Expected domain file ID. Requires an exact program path.") String fileId) {
-        PrototypeResult result = setFunctionPrototype(functionAddress, prototype, callingConvention, programName, fileId);
+                   description = "Expected domain file ID. Requires an exact program path.") String fileId,
+            @Param(value = "expected_prototype", source = ParamSource.BODY, defaultValue = "",
+                   description = "Observed structured signature or get_function_by_address prototype.") String expectedPrototype) {
+        if (expectedPrototype != null && fileId == null) return Response.err("Expected prototype requires file_id");
+        PrototypeResult result = setFunctionPrototype(functionAddress, prototype, callingConvention, programName,
+                fileId, expectedPrototype);
         if (result.isSuccess()) {
             List<String> warnings = new ArrayList<>();
             // Warn about __thiscall ECX auto-param limitation
@@ -1097,7 +1100,11 @@ public class FunctionService {
     }
 
     public Response setFunctionPrototypeEndpoint(String address, String prototype, String convention, String program) {
-        return setFunctionPrototypeEndpoint(address, prototype, convention, program, null);
+        return setFunctionPrototypeEndpoint(address, prototype, convention, program, null, null);
+    }
+
+    public Response setFunctionPrototypeEndpoint(String address, String prototype, String convention, String program, String id) {
+        return setFunctionPrototypeEndpoint(address, prototype, convention, program, id, null);
     }
 
     /**
@@ -1106,7 +1113,7 @@ public class FunctionService {
      */
     private void applyFunctionPrototype(Program program, String functionAddrStr, String prototype,
                                        String callingConvention, AtomicBoolean success, StringBuilder errorMessage,
-                                       EditorTarget.Guard guard) {
+                                       EditorTarget.Guard guard, String expectedPrototype) {
         try {
             // Get the address and function
             Address addr = ServiceUtils.parseAddress(program, functionAddrStr);
@@ -1127,11 +1134,18 @@ public class FunctionService {
 
             Msg.info(this, "Setting prototype for function " + func.getName() + ": " + prototype);
 
+            // A guarded edit must compare, apply and restore in one transaction.
+            if (expectedPrototype != null) {
+                parseFunctionSignatureAndApply(program, addr, prototype, callingConvention, success, errorMessage,
+                        guard, expectedPrototype);
+                return;
+            }
+
             // v3.0.1: Save existing plate comment before prototype change (which may wipe it)
             String savedPlateComment = func.getComment();
 
             // Use ApplyFunctionSignatureCmd to parse and apply the signature
-            parseFunctionSignatureAndApply(program, addr, prototype, callingConvention, success, errorMessage, guard);
+            parseFunctionSignatureAndApply(program, addr, prototype, callingConvention, success, errorMessage, guard, null);
 
             // v3.0.1: Restore plate comment if it was wiped by prototype change
             if (savedPlateComment != null && !savedPlateComment.isEmpty()) {
@@ -1161,12 +1175,22 @@ public class FunctionService {
      */
     private void parseFunctionSignatureAndApply(Program program, Address addr, String prototype,
                                               String callingConvention, AtomicBoolean success, StringBuilder errorMessage,
-                                              EditorTarget.Guard guard) {
+                                              EditorTarget.Guard guard, String expectedPrototype) {
         // Use ApplyFunctionSignatureCmd to parse and apply the signature
         int txProto = program.startTransaction("Set function prototype");
         boolean signatureApplied = false;
         try {
             guard.verify(program);
+            Function observed = null;
+            String savedComment = null;
+            if (expectedPrototype != null) {
+                observed = guard.function(program, addr);
+                if (observed == null || !expectedPrototype.equals(observed.getPrototypeString(true, true))) {
+                    errorMessage.append("Function prototype changed, reload before editing");
+                    return;
+                }
+                savedComment = observed.getComment();
+            }
             // Get data type manager
             DataTypeManager dtm = program.getDataTypeManager();
 
@@ -1194,6 +1218,12 @@ public class FunctionService {
             boolean cmdResult = cmd.applyTo(program, new ConsoleTaskMonitor());
 
             if (cmdResult) {
+                if (observed != null) {
+                    if (callingConvention != null && !callingConvention.isEmpty() &&
+                            !applyCallingConvention(program, addr, callingConvention, errorMessage)) return;
+                    if (savedComment != null && !savedComment.equals(observed.getComment()))
+                        observed.setComment(savedComment);
+                }
                 signatureApplied = true;
                 Msg.info(this, "Successfully applied function signature");
             } else {
@@ -1211,7 +1241,7 @@ public class FunctionService {
 
         // Apply calling convention in a SEPARATE transaction after signature is committed
         // This ensures the calling convention isn't overridden by ApplyFunctionSignatureCmd
-        if (signatureApplied && callingConvention != null && !callingConvention.isEmpty()) {
+        if (expectedPrototype == null && signatureApplied && callingConvention != null && !callingConvention.isEmpty()) {
             int txConv = program.startTransaction("Set calling convention");
             boolean conventionApplied = false;
             try {
@@ -1363,11 +1393,11 @@ public class FunctionService {
             @Param(value = "variable_name", source = ParamSource.BODY, aliases = {"variableName"}) String variableName,
             @Param(value = "new_type", source = ParamSource.BODY, aliases = {"newType"}) String newType,
             @Param(value = "program", defaultValue = "") String programName) {
-        return setLocalVariableType(functionAddrStr, variableName, newType, programName, null);
+        return setLocalVariableType(functionAddrStr, variableName, newType, programName, null, null);
     }
 
     private Response setLocalVariableType(String functionAddrStr, String variableName, String newType,
-                                          String programName, String fileId) {
+                                          String programName, String fileId, String expectedType) {
         var guard = new EditorTarget.Guard(programName, fileId);
         // Input validation
         ServiceUtils.ProgramOrError pe = ServiceUtils.getProgramOrError(programProvider, programName);
@@ -1496,7 +1526,7 @@ public class FunctionService {
 
                     // Apply the type change in a transaction
                     StringBuilder errorDetails = new StringBuilder();
-                    if (updateVariableType(program, symbol, dataType, success, errorDetails, guard)) {
+                    if (updateVariableType(program, symbol, dataType, success, errorDetails, guard, addr, expectedType)) {
                         resultMsg.append("Success: Changed type of variable '").append(variableName)
                                 .append("' from '").append(oldType).append("' to '")
                                 .append(dataType.getName()).append("'")
@@ -1579,10 +1609,10 @@ public class FunctionService {
             @Param(value = "this_type", source = ParamSource.BODY, aliases = {"thisType"},
                    description = "Class type for this, e.g. 'MyWidget *' or 'MyWidget'. The base struct name becomes the function's class.") String thisType,
             @Param(value = "program", description = "Target program name", defaultValue = "") String programName) {
-        return setFunctionThisType(functionAddrStr, thisType, programName, null);
+        return setFunctionThisType(functionAddrStr, thisType, programName, null, null);
     }
 
-    private Response setFunctionThisType(String functionAddrStr, String thisType, String programName, String fileId) {
+    private Response setFunctionThisType(String functionAddrStr, String thisType, String programName, String fileId, String expectedType) {
 
         if (functionAddrStr == null || functionAddrStr.isEmpty()) {
             return Response.err("Function address is required");
@@ -1612,6 +1642,7 @@ public class FunctionService {
                     return null;
                 }
 
+                EditorTarget.checkVariableType(func, "this", expectedType);
                 // The this_type names the owning class. Its base must be an existing structure,
                 // because Ghidra derives the auto-'this' type from a class namespace that is
                 // associated by name with a same-named struct.
@@ -1723,11 +1754,18 @@ public class FunctionService {
             @Param(value = "new_type", source = ParamSource.BODY) String newType,
             @Param(value = "program", defaultValue = "") String programName,
             @Param(value = "file_id", source = ParamSource.BODY, defaultValue = "",
-                   description = "Expected domain file ID. Requires an exact program path.") String fileId) {
+                   description = "Expected domain file ID. Requires an exact program path.") String fileId,
+            @Param(value = "expected_type", source = ParamSource.BODY, defaultValue = "",
+                   description = "Observed type from get_function_variables.") String expectedType) {
+        if (expectedType != null && fileId == null) return Response.err("Expected variable type requires file_id");
         if ("this".equals(variableName)) {
-            return setFunctionThisType(functionAddress, newType, programName, fileId);
+            return setFunctionThisType(functionAddress, newType, programName, fileId, expectedType);
         }
-        return setLocalVariableType(functionAddress, variableName, newType, programName, fileId);
+        return setLocalVariableType(functionAddress, variableName, newType, programName, fileId, expectedType);
+    }
+
+    public Response setDecompilerVariableType(String address, String variable, String type, String program, String id) {
+        return setDecompilerVariableType(address, variable, type, program, id, null);
     }
 
     public Response setDecompilerVariableType(String address, String variable, String type, String program) {
@@ -1850,13 +1888,19 @@ public class FunctionService {
      * Apply the type update in a transaction.
      */
     private boolean updateVariableType(Program program, HighSymbol symbol, DataType dataType,
-                                       AtomicBoolean success, StringBuilder errorDetails, EditorTarget.Guard guard) {
+                                       AtomicBoolean success, StringBuilder errorDetails, EditorTarget.Guard guard,
+                                       Address entry, String expectedType) {
         int tx = program.startTransaction("Set variable type");
         boolean result = false;
         String storageInfo = "unknown";
 
         try {
             guard.verify(program);
+            if (expectedType != null) {
+                Function current = guard.function(program, entry);
+                if (current == null) throw new IllegalStateException("Function changed, reload before editing");
+                EditorTarget.checkVariableType(current, symbol.getName(), expectedType);
+            }
             // Get storage information for detailed logging
             try {
                 storageInfo = symbol.getStorage().toString();

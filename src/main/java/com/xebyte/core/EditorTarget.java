@@ -21,6 +21,20 @@ final class EditorTarget {
         }
     }
 
+    static void checkVariableType(Function function, String name, String expected) {
+        if (expected == null) return;
+        // These are the persisted parameters and locals returned by
+        // get_function_variables. The cached HighSymbol may already be stale.
+        boolean found = false;
+        for (var variable : function.getAllVariables()) {
+            if (!name.equals(variable.getName())) continue;
+            if (found || !expected.equals(variable.getDataType().getName()))
+                throw new IllegalStateException("Variable type changed or ambiguous, reload before editing");
+            found = true;
+        }
+        if (!found) throw new IllegalStateException("Variable disappeared, reload before editing");
+    }
+
     static void check(Program program, String path, String id) {
         var file = program.getDomainFile();
         if (file == null || path == null || !path.startsWith("/") || !path.equals(file.getPathname()) ||

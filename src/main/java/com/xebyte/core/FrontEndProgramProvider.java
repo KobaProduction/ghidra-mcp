@@ -235,6 +235,11 @@ public class FrontEndProgramProvider implements ProgramProvider {
     }
 
     @Override
+    public Project getProject() {
+        return tool.getProject();
+    }
+
+    @Override
     public Program getCurrentProgram() {
         // Check all running CodeBrowsers for a current program
         for (ProgramManager pm : findAllCodeBrowserProgramManagers()) {

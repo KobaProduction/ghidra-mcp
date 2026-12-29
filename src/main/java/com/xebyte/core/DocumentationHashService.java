@@ -536,6 +536,7 @@ public class DocumentationHashService {
                                     !input.get("source_path").getAsString().equals(file.getPathname()))
                                 throw new IllegalStateException("Program identity changed");
                             FunctionAnnotationBatch.checkOriginal(func, input);
+                            FunctionTraceEvidence.requireCurrent(programProvider, func, input, functionName, plateComment);
                         }
                         // Apply function name
                         if (functionName != null && !functionName.isEmpty() && !functionName.equals(func.getName())) {

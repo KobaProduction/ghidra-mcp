@@ -1,5 +1,7 @@
 package com.xebyte.core;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import ghidra.framework.model.DomainFile;
 import ghidra.framework.model.Project;
 import ghidra.program.model.address.Address;
@@ -28,6 +30,27 @@ final class FunctionTraceEvidence {
         }
     }
 
+    /** Re-open the saved event at the write boundary. A verified event with a
+     * different identity, timestamp, mapping, or instruction is not the event
+     * observed by the Hand and must never be attached to a native function. */
+    static void requireCurrent(ProgramProvider provider, Function function, JsonObject item,
+                               String name, String comment) {
+        String effectiveName = name == null || name.isEmpty() ? function.getName() : name;
+        if (!effectiveName.endsWith("__TRACED")) return;
+        String marker = "BRIAREUS_EVIDENCE_V1:";
+        require(comment != null && comment.startsWith(marker) && comment.length() <= marker.length() + 24576
+                && item.has("trace_reference") && item.has("trace_proof"));
+        String reference = item.get("trace_reference").getAsString();
+        byte[] raw = HexFormat.of().parseHex(comment.substring(marker.length()));
+        var stored = JsonParser.parseString(new String(raw, java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
+        var expected = item.getAsJsonObject("trace_proof");
+        require(expected != null && expected.equals(stored.get("trace_proof"))
+                && reference.equals(stored.getAsJsonObject("evidence").get("reference").getAsString()));
+        var current = check(provider.getProject(), function.getProgram(), function, reference);
+        require(Boolean.TRUE.equals(current.get("verified")) &&
+                expected.equals(JsonParser.parseString(JsonHelper.toJson(current))));
+    }
+
     private static void require(boolean value) {
         if (!value) throw new IllegalArgumentException("Unverified trace");
     }
@@ -36,6 +59,7 @@ final class FunctionTraceEvidence {
                                              String reference) throws Exception {
         require(project != null && reference.length() <= 512 && reference.matches("/[^#\\\\\\p{Cntrl}]+#[0-9]{1,18}"));
         String path = reference.substring(0, reference.indexOf('#'));
+        require(SecurityConfig.getInstance().isPathInProjectScope(path));
         long snap = Long.parseLong(reference.substring(reference.indexOf('#') + 1));
         for (String part : path.substring(1).split("/", -1))
             require(!part.isBlank() && !part.equals(".") && !part.equals(".."));

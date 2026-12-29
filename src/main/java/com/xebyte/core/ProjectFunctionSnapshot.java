@@ -83,6 +83,8 @@ final class ProjectFunctionSnapshot {
     Response page(ProgramProvider provider, String tree, String body) {
         Project project = provider.getProject();
         if (project == null) return Response.err("No project open");
+        if (!SecurityConfig.getInstance().isPathInProjectScope(tree))
+            return Response.err("Project folder outside configured scope");
         SnapshotPageCache selected = select(project);
         try {
             JsonObject request = JsonParser.parseString(body).getAsJsonObject();
@@ -92,7 +94,12 @@ final class ProjectFunctionSnapshot {
             for (var item : request.getAsJsonArray("exclude")) skip.add(item.getAsString());
             Map<String,Program> open = new HashMap<>();
             for (Program p : provider.getAllOpenPrograms()) {
-                open.put(p.getDomainFile().getPathname(), p);
+                var file = p.getDomainFile();
+                if (p.isClosed() || file == null || !project.getProjectLocator().equals(file.getProjectLocator()))
+                    continue;
+                Program previous = open.put(file.getPathname(), p);
+                if (previous != null && previous != p)
+                    throw new IllegalStateException("Ambiguous open program: " + file.getPathname());
             }
             boolean resumed = !after.isEmpty();
             Plan plan = resumed ? resume(project, after, selector) : plan(project, tree, request, selector, selected);
@@ -195,6 +202,8 @@ final class ProjectFunctionSnapshot {
         row.put("version", before.version);
         row.put("modified_ms", before.modified);
         if (active != null) {
+            if (!Objects.equals(before.id, active.getDomainFile().getFileID()))
+                throw new ConcurrentModificationException();
             plan.cache.invalidate(path);
             row.put("source", "active");
             return scan(project, active, before, prior, row, System.identityHashCode(active));

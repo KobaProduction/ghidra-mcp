@@ -3,6 +3,7 @@ package com.xebyte.mcp;
 import static org.junit.Assert.*;
 import com.google.gson.*;
 import java.net.*;
+import java.net.http.*;
 import java.nio.file.*;
 import java.time.Duration;
 import java.util.*;
@@ -72,6 +73,13 @@ public class LiveEngineTest {
             assertTrue(engine.call("rename_project",rename).get("isError").getAsBoolean());
             Path sample = Files.write(artifacts.resolve("preserved.bin"),new byte[]{1,2,3,4});
             invoke(engine,"load_program",new Gson().toJson(Map.of("file",sample.toString(),"language","x86:LE:32:default")));
+            var open = invoke(engine, "list_open_programs", "{}").getAsJsonObject()
+                    .getAsJsonArray("programs").get(0).getAsJsonObject();
+            assertFalse(open.get("file_id").getAsString().isBlank());
+            var saved = invoke(engine, "save_program", new Gson().toJson(Map.of("program", open.get("path"))))
+                    .getAsJsonObject();
+            assertEquals(open.get("file_id"), saved.get("file_id"));
+            assertEquals(open.get("path"), saved.get("path"));
             invoke(engine,"save_all_programs","{}");
             invoke(engine,"close_project","{}");
             Path collision = Files.createDirectory(projects.resolve("test-renamed.rep"));
@@ -86,7 +94,7 @@ public class LiveEngineTest {
             JsonObject reopened = invoke(engine,"list_project_files",folder).getAsJsonObject();
             assertEquals("test-renamed",reopened.get("project_name").getAsString());
             assertEquals("preserved.bin",reopened.getAsJsonArray("files").get(0).getAsJsonObject().get("name").getAsString());
-            checkClosedProgramSnapshot(engine);
+            checkClosedProgramSnapshot(engine, port, token);
             invoke(engine,"close_project","{}");
         } finally {
             worker.destroy();
@@ -94,21 +102,37 @@ public class LiveEngineTest {
         }
     }
 
-    private void checkClosedProgramSnapshot(EngineTools engine) throws Exception {
+    private void checkClosedProgramSnapshot(EngineTools engine, int port, String token) throws Exception {
         String scope = new Gson().toJson(Map.of("paths", List.of("/preserved.bin", "/missing.bin"),
                 "exclude", List.of(), "after", ""));
-        String args = new Gson().toJson(Map.of("program_tree", "/", "json_body", scope));
-        for (String source : List.of("read_only", "cache")) {
-            JsonArray rows = invoke(engine, "project_function_snapshot", args)
-                    .getAsJsonObject().getAsJsonArray("modules");
-            assertEquals(2, rows.size());
-            assertTrue(rows.get(0).getAsJsonObject().has("unavailable"));
-            JsonObject module = rows.get(1).getAsJsonObject();
-            assertEquals(source, module.get("source").getAsString());
-            assertEquals("/preserved.bin", module.get("path").getAsString());
-            assertTrue(module.has("functions"));
-            assertEquals(0, invoke(engine, "list_open_programs", "{}")
-                    .getAsJsonObject().getAsJsonArray("programs").size());
+        String args = new Gson().toJson(Map.of("json_body", scope));
+        String base = "http://127.0.0.1:" + port;
+        try (var client = HttpClient.newHttpClient()) {
+            var schema = HttpRequest.newBuilder(URI.create(base + "/mcp/schema"))
+                    .header("Authorization", "Bearer " + token).build();
+            String nativeSchema = client.send(schema, HttpResponse.BodyHandlers.ofString()).body();
+            for (String internal : List.of("read_function_annotations", "batch_function_annotations",
+                    "project_function_snapshot")) {
+                assertTrue(nativeSchema.contains("/" + internal));
+                assertFalse(engine.list().toString().contains(internal));
+                assertThrows(IllegalArgumentException.class, () -> engine.call(internal, new JsonObject()));
+            }
+            var request = HttpRequest.newBuilder(URI.create(base + "/project_function_snapshot?program_tree=%2F"))
+                    .header("Authorization", "Bearer " + token).header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(args)).build();
+            for (String source : List.of("read_only", "cache")) {
+                var response = client.send(request, HttpResponse.BodyHandlers.ofString());
+                assertEquals(response.body(), 200, response.statusCode());
+                JsonArray rows = JsonParser.parseString(response.body()).getAsJsonObject().getAsJsonArray("modules");
+                assertEquals(2, rows.size());
+                assertTrue(rows.get(0).getAsJsonObject().has("unavailable"));
+                JsonObject module = rows.get(1).getAsJsonObject();
+                assertEquals(source, module.get("source").getAsString());
+                assertEquals("/preserved.bin", module.get("path").getAsString());
+                assertTrue(module.has("functions"));
+                assertEquals(0, invoke(engine, "list_open_programs", "{}")
+                        .getAsJsonObject().getAsJsonArray("programs").size());
+            }
         }
     }
 

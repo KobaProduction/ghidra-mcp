@@ -18,7 +18,10 @@ public class GhidraMcpTest {
             {"name":"id","type":"integer","source":"query","required":true},
             {"name":"text","type":"string","source":"body","allow_empty":true},
             {"name":"flags","type":"array","source":"body"}]},
-          {"path":"/fail","method":"POST","params":[]}
+          {"path":"/fail","method":"POST","params":[]},
+          {"path":"/read_function_annotations","method":"POST","params":[]},
+          {"path":"/batch_function_annotations","method":"POST","params":[]},
+          {"path":"/project_function_snapshot","method":"POST","params":[]}
         ]}
         """;
     private HttpServer server;
@@ -65,6 +68,11 @@ public class GhidraMcpTest {
         JsonArray list = engine.list();
         assertEquals(3,list.size());
         assertEquals("read_item_2",list.get(1).getAsJsonObject().get("name").getAsString());
+        for (String internal : new String[] {
+                "read_function_annotations", "batch_function_annotations", "project_function_snapshot"}) {
+            assertFalse(list.toString().contains(internal));
+            assertTrue(call(internal,"{}").has("error"));
+        }
         assertTrue(call("../unlisted","{}").has("error"));
         assertTrue(call("read_item","{}").has("error"));
         assertTrue(call("read_item","{\"program\":\"  \"}").has("error"));

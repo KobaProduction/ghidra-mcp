@@ -9,22 +9,48 @@ import java.util.*;
 /** Compare native names and comments inside the program transaction. The semantic
  * contract and comment encoder live in the Ghidra Hand. No caller-supplied scripts. */
 final class FunctionAnnotationBatch {
+    // Existing receipts store accepted indices and COMPLETE. Rejections use
+    // disjoint higher bits so existing saved successes remain replayable.
     private static final int COMPLETE = 128;
+    private static final int REJECTED = COMPLETE + 1;
+    private static final String CONFLICT = "Previously rejected annotation; review and submit a new request_id";
+
+    // Keep waiters counted until after they release the monitor. No lock is
+    // held on a Ghidra object while save dispatches to the Swing thread.
+    private static final Map<String, FileLock> LOCKS = new HashMap<>();
+    private static final class FileLock { int users; }
+
     private final ProgramProvider provider;
     private final Program program;
-    private final String fileId;
+    private final String fileId, path;
     private final JsonObject request;
     private final String key, digest;
-    private final BitSet applied;
+    private final BitSet receipt;
     private final List<Map<String,Object>> rows = new ArrayList<>();
 
     static Response run(ProgramProvider provider, String path, String body, ProgramScriptService writer) {
         try {
             if (path == null || !path.startsWith("/")) return Response.err("Expected exact project path");
-            Program program = provider.getProgram(path);
-            if (program == null || !path.equals(program.getDomainFile().getPathname()))
-                return Response.err("Program not found: " + path);
-            return new FunctionAnnotationBatch(provider, program, body).execute(writer, path);
+            Program program = ServiceUtils.findOpenProgram(provider, path);
+            if (program == null) return Response.err("Program not found: " + path);
+            String id = Objects.requireNonNull(program.getDomainFile().getFileID());
+            FileLock lock;
+            synchronized (LOCKS) {
+                lock = LOCKS.computeIfAbsent(id, ignored -> new FileLock());
+                lock.users++;
+            }
+            try {
+                synchronized (lock) {
+                    if (program != ServiceUtils.findOpenProgram(provider, path))
+                        return Response.err("Program handle changed");
+                    EditorTarget.check(program, path, id);
+                    return new FunctionAnnotationBatch(provider, program, body).execute(writer);
+                }
+            } finally {
+                synchronized (LOCKS) {
+                    if (--lock.users == 0) LOCKS.remove(id);
+                }
+            }
         } catch (Exception failure) {
             return Response.err("Annotation request rejected: " + failure.getMessage());
         }
@@ -33,6 +59,7 @@ final class FunctionAnnotationBatch {
     private FunctionAnnotationBatch(ProgramProvider provider, Program program, String body) {
         this.provider = provider;
         this.program = program;
+        this.path = program.getDomainFile().getPathname();
         this.fileId = Objects.requireNonNull(program.getDomainFile().getFileID());
         request = JsonParser.parseString(body).getAsJsonObject();
         key = "batch_" + UUID.fromString(text(request, "request_id"));
@@ -41,7 +68,7 @@ final class FunctionAnnotationBatch {
         String receipt = program.getOptions("Briareus").getString(key, "");
         if (!receipt.isEmpty() && !receipt.startsWith(digest + ":"))
             throw new IllegalArgumentException("request_id already used with another payload");
-        applied = receipt.isEmpty() ? new BitSet()
+        this.receipt = receipt.isEmpty() ? new BitSet()
                 : BitSet.valueOf(HexFormat.of().parseHex(receipt.substring(65)));
     }
 
@@ -59,9 +86,9 @@ final class FunctionAnnotationBatch {
 
     // The program may have been closed (or another retry may have advanced)
     // between calls. Never start or finalize a slice on a stale receipt.
-    private void checkReceipt() {
+    private BitSet expectedIndices(String field) {
         BitSet expected = new BitSet();
-        JsonArray indices = request.getAsJsonArray("expected_applied");
+        JsonArray indices = request.getAsJsonArray(field);
         if (indices == null || indices.size() > COMPLETE)
             throw new IllegalArgumentException("Expected receipt required");
         for (var index : indices) {
@@ -70,45 +97,58 @@ final class FunctionAnnotationBatch {
                 throw new IllegalArgumentException("Invalid receipt index");
             expected.set(n);
         }
-        if (!expected.equals(applied.get(0, COMPLETE)))
+        return expected;
+    }
+
+    private void checkReceipt() {
+        var accepted = receipt.get(0, COMPLETE);
+        var attempted = receipt.get(REJECTED, REJECTED + COMPLETE);
+        attempted.or(accepted);
+        if (!expectedIndices("expected_applied").equals(accepted) ||
+                request.has("expected_attempted") && !expectedIndices("expected_attempted").equals(attempted))
             throw new IllegalStateException("Batch progress changed; retry the identical batch to reconcile");
     }
 
-    private Response execute(ProgramScriptService writer, String path) {
+    private Response execute(ProgramScriptService writer) {
         JsonArray items = request.getAsJsonArray("items");
         if (items == null || items.size() > 128) return Response.err("Invalid annotation batch size");
         if (!fileId.equals(text(request, "file_id")))
             return Response.err("Program identity changed");
-        if (writer != null) checkReceipt();
+        if (writer != null && !receipt.get(COMPLETE)) checkReceipt();
         for (JsonElement element : items) {
             JsonObject item = element.getAsJsonObject();
             int index = item.get("index").getAsInt();
-            var row = JsonHelper.mapOf("index", index);
+            if (index < 0 || index >= COMPLETE) throw new IllegalArgumentException("Invalid item index");
+            var row = JsonHelper.mapOf("index", index, "completed", receipt.get(COMPLETE));
             rows.add(row);
-            row.put("completed", applied.get(COMPLETE));
-            row.put("applied", index >= 0 && index < COMPLETE && applied.get(index));
+            boolean replay = receipt.get(index);
+            boolean rejected = receipt.get(REJECTED + index);
+            boolean write = writer != null && !replay && !rejected && !receipt.get(COMPLETE);
+            if (write && program.getCurrentTransactionInfo() != null)
+                throw new IllegalStateException("Program busy");
             try {
-                if (index < 0 || index >= 128) throw new IllegalArgumentException("Invalid item index");
                 var address = ServiceUtils.parseAddress(program, text(item, "address"));
                 Function function = address == null ? null : program.getFunctionManager().getFunctionAt(address);
                 if (function == null) throw new IllegalArgumentException("No function at exact address");
-                boolean replay = applied.get(index);
-                if (writer != null && !replay) {
-                    if (applied.get(COMPLETE)) throw new IllegalStateException("Batch already completed");
-                    change(function, item, index);
-                }
+                if (write) change(function, item, index);
                 row.put("replayed", replay);
                 read(function, item, row);
-                row.put("applied", applied.get(index));
+                if (rejected) row.put("reason", CONFLICT);
+                else if (writer != null && !replay && receipt.get(COMPLETE))
+                    row.put("reason", "Batch already completed");
             } catch (Exception ex) {
-                row.put("committed", index >= 0 && index < COMPLETE && applied.get(index));
+                // A failed readback after a commit must never turn it into a rejection.
+                if (write && !receipt.get(index)) record(REJECTED + index, true);
+                row.put("committed", receipt.get(index));
                 row.put("reason", Objects.toString(ex.getMessage(), "Native annotation rejected"));
             }
+            row.put("applied", receipt.get(index));
+            row.put("attempted", receipt.get(index) || receipt.get(REJECTED + index));
         }
-        var result = JsonHelper.mapOf("file_id", fileId, "items", rows, "completed", applied.get(COMPLETE));
+        var result = JsonHelper.mapOf("file_id", fileId, "items", rows, "completed", receipt.get(COMPLETE));
         if (writer != null && request.get("finish").getAsBoolean()) {
-            save(writer, path, result);
-            result.put("completed", applied.get(COMPLETE));
+            save(writer, result);
+            result.put("completed", receipt.get(COMPLETE));
             result.put("verified", verify());
         }
         return Response.ok(result);
@@ -119,7 +159,7 @@ final class FunctionAnnotationBatch {
         for (var input : request.getAsJsonArray("verify")) {
             var item = input.getAsJsonObject();
             int index = item.get("index").getAsInt();
-            if (!applied.get(index)) continue;
+            if (index < 0 || index >= COMPLETE || !receipt.get(index)) continue;
             var row = JsonHelper.mapOf("index", index);
             checked.add(row);
             try {
@@ -132,31 +172,38 @@ final class FunctionAnnotationBatch {
         return checked;
     }
 
-    private void markComplete(boolean complete) {
+    private void record(int bit, boolean value) {
+        if (program.getCurrentTransactionInfo() != null)
+            throw new IllegalStateException("Program busy");
         int tx = program.startTransaction("Record annotation batch result");
         boolean commit = false;
         try {
-            applied.set(COMPLETE,complete);
-            program.getOptions("Briareus").setString(key, digest + ":" + HexFormat.of().formatHex(applied.toByteArray()));
+            receipt.set(bit, value);
+            program.getOptions("Briareus").setString(key, digest + ":" + HexFormat.of().formatHex(receipt.toByteArray()));
             commit = true;
         } finally {
             program.endTransaction(tx,commit);
         }
     }
 
-    private void save(ProgramScriptService writer, String path, Map<String,Object> result) {
+    private void save(ProgramScriptService writer, Map<String,Object> result) {
         // The UUID and digest also fence a batch for which every row was
         // rejected. A lost rejection must never turn into a later write.
-        boolean needed = !applied.get(COMPLETE);
+        boolean needed = !receipt.get(COMPLETE);
         result.put("save_attempted", needed);
-        if (needed) markComplete(true);
-        if (needed && !(writer.saveCurrentProgram(path) instanceof Response.Ok)) {
-            markComplete(false);
+        if (needed) record(COMPLETE, true);
+        boolean saved = !needed;
+        try {
+            if (needed) saved = writer.saveProgram(program, path, fileId) instanceof Response.Ok;
+        } finally {
+            if (!saved) record(COMPLETE, false);
+        }
+        if (!saved) {
             result.put("saved", false);
             result.put("save_error", "Program save failed; repeat the identical batch to reconcile");
             return;
         }
-        result.put("saved", applied.get(COMPLETE));
+        result.put("saved", receipt.get(COMPLETE));
     }
 
     private void read(Function function, JsonObject item, Map<String,Object> row) {
@@ -174,25 +221,22 @@ final class FunctionAnnotationBatch {
     private void change(Function function, JsonObject item, int index) throws Exception {
         if (function.isExternal() || function.isThunk())
             throw new IllegalArgumentException("External functions and forwarders are not writable targets");
-        if (program.getCurrentTransactionInfo() != null)
-            throw new IllegalStateException("Program busy");
         String name = text(item,"function_name");
         String comment = text(item,"plate_comment");
         if (!name.matches("[a-zA-Z_][a-zA-Z0-9_]{2,104}__(GUESS|LIKELY|TRACED)") ||
                 !comment.matches("BRIAREUS_EVIDENCE_V1:[0-9a-f]{2,24576}"))
             throw new IllegalArgumentException("Invalid evidence payload");
-        if (name.endsWith("__TRACED") && (!item.has("trace_reference") ||
-                !Boolean.TRUE.equals(proof(function,item).get("verified"))))
-            throw new IllegalArgumentException("Unverified trace");
         int tx = program.startTransaction("Apply verified function annotation");
         boolean commit = false;
         try {
+            EditorTarget.check(program, path, fileId);
             checkOriginal(function, item);
+            FunctionTraceEvidence.requireCurrent(provider, function, item, name, comment);
             function.setName(name, SourceType.USER_DEFINED);
             function.setComment(comment);
             if (!name.equals(function.getName()) || !comment.equals(function.getComment()))
                 throw new IllegalStateException("Annotation readback mismatch");
-            var bits = (BitSet)applied.clone();
+            var bits = (BitSet)receipt.clone();
             bits.set(index);
             Options receipts = program.getOptions("Briareus");
             receipts.setString(key, digest + ":" + HexFormat.of().formatHex(bits.toByteArray()));
@@ -200,6 +244,6 @@ final class FunctionAnnotationBatch {
         } finally {
             program.endTransaction(tx, commit);
         }
-        applied.set(index);
+        receipt.set(index);
     }
 }

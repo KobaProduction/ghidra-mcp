@@ -64,7 +64,7 @@ public class ProgramScriptService {
     }
 
     @McpTool(path = "/batch_function_annotations", method = "POST",
-            description = "Conditionally apply native documentation and save the selected module. Checks expected_applied before writing.", category = "documentation")
+            description = "Conditionally apply native documentation and save the selected module. Checks expected_applied and expected_attempted before writing. Requires trace_proof for traced edits and reports attempted per item.", category = "documentation")
     public Response batchFunctionAnnotations(
             @Param(value = "program", description = "Exact open program path") String path,
             @Param(value = "json_body", source = ParamSource.BODY) String body) {
@@ -1482,14 +1482,17 @@ public class ProgramScriptService {
             @Param(value = "program", description = "Target program name (omit to use the active program — always specify when multiple programs are open)", defaultValue = "") String programName) {
         ServiceUtils.ProgramOrError pe = ServiceUtils.getProgramOrError(programProvider, programName);
         if (pe.hasError()) return pe.error();
-        Program program = pe.program();
+        return saveProgram(pe.program(), null, null);
+    }
 
+    Response saveProgram(Program program, String path, String fileId) {
         final AtomicReference<Map<String, Object>> resultData = new AtomicReference<>();
         final AtomicReference<String> errorMsg = new AtomicReference<>();
 
         try {
             SwingUtilities.invokeAndWait(() -> {
                 try {
+                    if (fileId != null) EditorTarget.check(program, path, fileId);
                     ghidra.framework.model.DomainFile df = program.getDomainFile();
                     if (df == null) {
                         errorMsg.set("Program has no domain file");
@@ -1499,6 +1502,7 @@ public class ProgramScriptService {
                     resultData.set(JsonHelper.mapOf(
                         "success", true,
                         "program", program.getName(),
+                        "path", df.getPathname(), "file_id", df.getFileID(),
                         "message", "Program saved successfully"
                     ));
                 } catch (Throwable e) {
@@ -1620,6 +1624,7 @@ public class ProgramScriptService {
             programList.add(JsonHelper.mapOf(
                 "name", prog.getName(),
                 "path", prog.getDomainFile().getPathname(),
+                "file_id", prog.getDomainFile().getFileID(),
                 "is_current", prog == currentProgram,
                 "executable_path", prog.getExecutablePath() != null ? prog.getExecutablePath() : "",
                 "language", prog.getLanguageID().getIdAsString(),

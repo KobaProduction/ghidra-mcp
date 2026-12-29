@@ -11,6 +11,9 @@ import java.util.*;
 /** One configured engine. Only routes advertised by that engine may be invoked. */
 final class EngineTools implements AutoCloseable {
     private static final int RESPONSE_LIMIT = 32 * 1024 * 1024;
+    // Transport contracts validated and composed by the Hand, never public MCP tools.
+    private static final Set<String> HAND_ONLY = Set.of(
+            "/project_function_snapshot", "/read_function_annotations", "/batch_function_annotations");
     private static final Gson JSON = new Gson();
     private final URI base;
     private final String token;
@@ -63,6 +66,7 @@ final class EngineTools implements AutoCloseable {
         for (JsonElement element : JsonParser.parseString(reply.text()).getAsJsonObject().getAsJsonArray("tools")) {
             JsonObject row = element.getAsJsonObject();
             String path = row.get("path").getAsString();
+            if (HAND_ONLY.contains(path)) continue;
             if (!path.matches("/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*"))
                 throw new IOException("Invalid engine path");
             String method = row.get("method").getAsString();

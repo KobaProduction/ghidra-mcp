@@ -6,6 +6,11 @@ import com.xebyte.headless.DirectThreadingStrategy;
 import com.xebyte.headless.HeadlessProgramProvider;
 import ghidra.app.cmd.disassemble.DisassembleCommand;
 import ghidra.base.project.GhidraProject;
+import ghidra.app.services.ProgramManager;
+import ghidra.framework.model.Project;
+import ghidra.framework.plugintool.PluginTool;
+import java.util.concurrent.atomic.AtomicReference;
+import static org.mockito.Mockito.*;
 import ghidra.program.model.address.AddressSet;
 import ghidra.program.model.listing.Function;
 import ghidra.program.model.listing.Program;
@@ -81,7 +86,11 @@ public class FunctionNavigationTest {
         String addr = parent.getEntryPoint().toString(true);
         String interior = parent.getEntryPoint().add(5).toString(true);
         assertTrue(functions.decompileFunctionByAddress(interior, null, PATH, 20, true) instanceof Response.Err);
-        assertTrue(functions.decompileFunctionByAddress(parent.getName(), null, PATH, 20, true) instanceof Response.Err);
+        var named = ok(functions.decompileFunctionByAddress(parent.getName(), null, PATH, 20, true));
+        assertEquals(addr, named.get("address").getAsString());
+        assertEquals(ok(functions.decompileFunctionByAddress(addr, null, PATH, 20, false)).get("decompiled"),
+                named.get("decompiled"));
+        assertTrue(named.has("pseudocode"));
         assertEquals(parent.getName(), ok(functions.decompileFunctionByAddress(parent.getName(), null, PATH, 20, false))
                 .get("name").getAsString());
         var original = ok(comments.getComment(addr, PATH));
@@ -161,6 +170,64 @@ public class FunctionNavigationTest {
                 null, path, 20, true)).get("name").getAsString());
     }
 
+    @Test public void udsUsesOnlyActiveProjectAndLeavesClosedImportsClosed() throws Exception {
+        Program origin = load("/Boot", "ffd0c3");
+        Program target = load("/Library", "90c3");
+        var caller = function(origin, "ReadClock", 0, 3);
+        function(target, "ReadTicks", 1, 1);
+        String library = target.getDomainFile().getPathname();
+        int tx = origin.startTransaction("Bind library");
+        try {
+            var location = origin.getExternalManager().addExtFunction(
+                    "clock", "ClockImport", origin.getMinAddress().add(1), SourceType.IMPORTED);
+            origin.getExternalManager().setExternalPath("clock", library, true);
+            origin.getReferenceManager().addExternalReference(caller.getEntryPoint(), 0, location,
+                    SourceType.USER_DEFINED, RefType.COMPUTED_CALL);
+        } finally { origin.endTransaction(tx, true); }
+
+        var tool = mock(PluginTool.class);
+        var manager = mock(ProgramManager.class);
+        when(tool.getProject()).thenReturn(project.getProject());
+        when(tool.getService(ProgramManager.class)).thenReturn(manager);
+        when(manager.getAllOpenPrograms()).thenAnswer(invocation -> provider.getAllOpenPrograms());
+        var other = mock(PluginTool.class);
+        var foreign = mock(Project.class);
+        when(other.getProject()).thenReturn(foreign);
+        var active = new AtomicReference<String>();
+        var uds = new MultiToolProgramProvider(Map.of("active", tool, "other", other), active);
+        assertNull(uds.getProject());
+        assertNull(uds.getProgram(PATH));
+        active.set("active");
+        assertSame(project.getProject(), uds.getProject());
+        assertSame(origin, uds.getProgram(PATH));
+        assertNull(uds.getProgram("program.bin"));
+        assertNull(uds.getProgram("/Boot/prog"));
+        var scripts = new ProgramScriptService(uds, null);
+        var page = ok(scripts.projectFunctionSnapshot("/", """
+                {"paths":["/Boot/program.bin"],"exclude":[],"after":""}"""));
+        var module = page.getAsJsonArray("modules").get(0).getAsJsonObject();
+        assertEquals("active", module.get("source").getAsString());
+        assertEquals(origin.getDomainFile().getFileID(), module.get("file_id").getAsString());
+        functions = new FunctionService(uds, new DirectThreadingStrategy());
+        var link = view(caller).getAsJsonArray("calls").get(0).getAsJsonObject();
+        assertEquals(link.toString(), "ReadTicks", link.get("name").getAsString());
+        assertEquals(library, link.get("program").getAsString());
+        ok(scripts.saveCurrentProgram(library));
+        assertTrue(provider.closeProgram(target));
+        var closed = view(caller).getAsJsonArray("calls").get(0).getAsJsonObject();
+        assertEquals("program_closed", closed.get("reason").getAsString());
+        assertNull(uds.getProgram(library));
+        assertNull(provider.getProgram(library));
+        verify(other, never()).getService(ProgramManager.class);
+
+        active.set("other");
+        assertSame(foreign, uds.getProject());
+        assertNull(uds.getProgram(PATH));
+        active.set("deregistered");
+        assertNull(uds.getProject());
+        assertEquals(0, uds.getAllOpenPrograms().length);
+    }
+
     @Test public void importedThunkLinksTheExactTokenToAnExplicitTargetAddress() throws Exception {
         Program origin = load("/Boot", "e801000000c3c3");
         Program target = load("/Library", "90c3");
@@ -175,12 +242,36 @@ public class FunctionNavigationTest {
             manager.setExternalPath("clock", target.getDomainFile().getPathname(), true);
             thunk.setThunkedFunction(imported.getFunction());
         } finally { origin.endTransaction(tx, true); }
+        var path = target.getDomainFile().getPathname();
+        var id = target.getDomainFile().getFileID();
+        var address = destination.getEntryPoint().toString(true);
+        ok(new ProgramScriptService(provider, null).saveCurrentProgram(path));
+        assertTrue(provider.closeProgram(target));
+        var tool = org.mockito.Mockito.mock(ghidra.framework.plugintool.PluginTool.class);
+        org.mockito.Mockito.when(tool.getProject()).thenReturn(project.getProject());
+        var gui = new FrontEndProgramProvider(tool, this) {
+            @Override public Program[] getAllOpenPrograms() { return provider.getAllOpenPrograms(); }
+            @Override public Program getProgram(String name) {
+                assertEquals("Navigation may not auto-open another program", PATH, name);
+                return origin;
+            }
+        };
+        assertSame(project.getProject(), gui.getProject());
+        functions = new FunctionService(gui, new DirectThreadingStrategy());
+        var closed = view(caller).getAsJsonArray("calls").get(0).getAsJsonObject();
+        assertEquals("program_closed", closed.get("reason").getAsString());
+        assertEquals("ClockImport", closed.get("import_name").getAsString());
+        assertEquals(id, closed.get("file_id").getAsString());
+        assertNull(provider.getProgram(path));
+        assertNotNull(provider.loadProgramFromProject(path));
         var doc = view(caller);
         var link = doc.getAsJsonArray("calls").get(0).getAsJsonObject();
         assertEquals(doc.toString(), "external", link.get("kind").getAsString());
-        assertEquals(target.getDomainFile().getPathname(), link.get("program").getAsString());
-        assertEquals(target.getDomainFile().getFileID(), link.get("file_id").getAsString());
-        assertEquals(destination.getEntryPoint().toString(true), link.get("address").getAsString());
+        assertEquals(path, link.get("program").getAsString());
+        assertEquals(id, link.get("file_id").getAsString());
+        assertEquals(address, link.get("address").getAsString());
+        assertEquals("ReadTicks", link.get("name").getAsString());
+        assertEquals(closed.get("import_name"), link.get("import_name"));
         assertTrue(doc.toString(), link.has("line"));
         String line = doc.get("pseudocode").getAsString().split("\\n")[link.get("line").getAsInt() - 1];
         String token = line.substring(link.get("start").getAsInt(), link.get("end").getAsInt());
@@ -225,6 +316,30 @@ public class FunctionNavigationTest {
     private static void rejected(Response response) {
         assertTrue(response.toJson(), response instanceof Response.Err);
         assertTrue(response.toJson(), response.toJson().contains("file identity changed"));
+    }
+
+    @Test public void originalPrototypeAndTypeAreComparedToLiveNativeValues() throws Exception {
+        Program program = load("/Boot", "89f8c3");
+        var function = function(program, "ReadTicks", 0, 3);
+        var entry = function.getEntryPoint().toString(true);
+        var prior = ok(functions.getFunctionByAddress(entry, PATH));
+        assertEquals(entry, prior.get("address_full").getAsString());
+        assertEquals(PATH, prior.get("program").getAsString());
+        String id = prior.get("file_id").getAsString();
+        String signature = prior.get("prototype").getAsString();
+        assertEquals(view(function).get("signature"), prior.get("prototype"));
+        ok(post("/set_function_prototype", Map.of("function_address", entry, "file_id", id,
+                "prototype", "int ReadTicks(int count)", "expected_prototype", signature)));
+        var second = post("/set_function_prototype", Map.of("function_address", entry, "file_id", id,
+                "prototype", "void ReadTicks(void)", "expected_prototype", signature));
+        assertTrue(second.toJson(), second instanceof Response.Err && second.toJson().contains("prototype changed"));
+        assertEquals("count", function.getParameter(0).getName());
+        ok(post("/set_variable_type", Map.of("function_address", entry, "variable_name", "count", "file_id", id,
+                "new_type", "uint", "expected_type", "int")));
+        var stale = post("/set_variable_type", Map.of("function_address", entry, "variable_name", "count",
+                "new_type", "short", "expected_type", "int", "file_id", id));
+        assertTrue(stale.toJson(), stale instanceof Response.Err && stale.toJson().contains("type changed"));
+        assertEquals("uint", function.getParameter(0).getDataType().getName());
     }
 
     @Test public void programReplacementRejectsAllGuardedEditsIncludingFallback() throws Exception {
