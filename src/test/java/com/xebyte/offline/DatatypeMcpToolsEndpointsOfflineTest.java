@@ -25,7 +25,7 @@ public class DatatypeMcpToolsEndpointsOfflineTest extends TestCase {
         // set_local_variable_type / set_parameter_type / set_decompiler_variable_type
         // were unified into set_variable_type in 7.0.0 (Tier-3 consolidation).
         EXPECTED.put("/set_variable_type",
-            new Expected("POST", "function", "function_address", "new_type", "program", "variable_name"));
+            new Expected("POST", "function", "file_id", "function_address", "new_type", "program", "variable_name"));
         EXPECTED.put("/resolve_duplicate_type",
             new Expected("POST", "datatype", "delete_demangler_stub", "program", "type_name"));
         EXPECTED.put("/modify_struct_field_type",

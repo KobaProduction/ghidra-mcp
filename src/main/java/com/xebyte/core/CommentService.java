@@ -47,6 +47,11 @@ public class CommentService {
      * Set a comment using the specified comment type (PRE_COMMENT or EOL_COMMENT).
      */
     public Response setCommentAtAddress(String addressStr, String comment, int commentType, String transactionName, String programName) {
+        return setCommentAtAddress(addressStr, comment, commentType, transactionName, programName, null, null);
+    }
+
+    private Response setCommentAtAddress(String addressStr, String comment, int commentType,
+            String transactionName, String programName, String fileId, String previous) {
         ServiceUtils.ProgramOrError pe = ServiceUtils.getProgramOrError(programProvider, programName);
         if (pe.hasError()) return pe.error();
         Program program = pe.program();
@@ -69,7 +74,21 @@ public class CommentService {
             SwingUtilities.invokeAndWait(() -> {
                 int tx = program.startTransaction(transactionName);
                 try {
-                    program.getListing().setComment(addr, commentType, comment);
+                    Listing listing = program.getListing();
+                    boolean guarded = fileId != null || previous != null;
+                    if (guarded) {
+                        EditorTarget.check(program, programName, fileId);
+                        String observed = java.util.Objects.toString(listing.getComment(commentType, addr), "");
+                        if (!observed.equals(previous))
+                            throw new IllegalStateException("Comment changed, reload before editing");
+                        if (commentType == CodeUnit.PLATE_COMMENT) {
+                            EditorTarget.requirePlainText(observed);
+                            EditorTarget.requirePlainText(comment);
+                        }
+                    }
+                    listing.setComment(addr, commentType, guarded && comment.isEmpty() ? null : comment);
+                    if (guarded && !comment.equals(java.util.Objects.toString(listing.getComment(commentType, addr), "")))
+                        throw new IllegalStateException("Comment readback failed");
                     success.set(true);
                 } catch (Exception e) {
                     errorMsg.set(e.getMessage());
@@ -149,6 +168,11 @@ public class CommentService {
         String best = firstNonEmpty(plate, pre, eol, post, repeatable);
         Map<String, Object> result = new LinkedHashMap<>();
         result.putAll(ServiceUtils.addressToJson(addr, program));
+        result.put("address_full", addr.toString(true));
+        if (program.getDomainFile() != null) {
+            result.put("program", program.getDomainFile().getPathname());
+            result.put("file_id", program.getDomainFile().getFileID());
+        }
         // Explicit nulls for kinds never set, distinct from "" for kinds
         // explicitly cleared. The shared Gson instance drops null map values
         // (see JsonHelper), so this response is serialized with a local
@@ -249,7 +273,11 @@ public class CommentService {
                    description = "Comment text. An empty string clears this comment kind at the address.") String comment,
             @Param(value = "type", source = ParamSource.BODY, defaultValue = "plate",
                    description = "Comment kind: plate | pre | eol | post | repeatable (default plate)") String type,
-            @Param(value = "program", description = "Target program name (omit to use the active program)", defaultValue = "") String programName) {
+            @Param(value = "program", description = "Target program name or exact project path", defaultValue = "") String programName,
+            @Param(value = "file_id", source = ParamSource.BODY, defaultValue = "",
+                   description = "Domain file ID from get_comment. Requires previous and exact program path.") String fileId,
+            @Param(value = "previous", source = ParamSource.BODY, defaultValue = "", allowEmpty = true,
+                   description = "Original comment for this address and kind. Empty for absent. Requires file_id.") String previous) {
         String t = (type == null || type.trim().isEmpty()) ? "plate" : type.trim().toLowerCase();
         int ct;
         switch (t) {
@@ -261,7 +289,11 @@ public class CommentService {
             default:
                 return Response.err("Unknown comment type: " + type + " (use plate|pre|eol|post|repeatable)");
         }
-        return setCommentAtAddress(addressStr, comment, ct, "Set " + t + " comment", programName);
+        return setCommentAtAddress(addressStr, comment, ct, "Set " + t + " comment", programName, fileId, previous);
+    }
+
+    public Response setComment(String address, String comment, String type, String programName) {
+        return setComment(address, comment, type, programName, null, null);
     }
 
     /**

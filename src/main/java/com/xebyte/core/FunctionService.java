@@ -160,7 +160,7 @@ public class FunctionService {
                    description = "Bulk mode: comma-separated function references (names or addresses). When set, address is ignored.") String functionsParam,
             @Param(value = "program", description = "Target program name (omit to use the active program — always specify when multiple programs are open)", defaultValue = "") String programName,
             @Param(value = "timeout", defaultValue = "60", description = "Decompile timeout in seconds") int timeoutSeconds,
-            @Param(value = "structured", defaultValue = "false", description = "Return name, address and decompiled text per successful bulk entry") boolean structured) {
+            @Param(value = "structured", defaultValue = "false", description = "Single: exact function entry address required. Returns pseudocode with per-call source spans, destinations and callers. Bulk: name, address and decompiled text per successful entry.") boolean structured) {
         ServiceUtils.ProgramOrError pe = ServiceUtils.getProgramOrError(programProvider, programName);
         if (pe.hasError()) return pe.error();
         Program program = pe.program();
@@ -178,8 +178,16 @@ public class FunctionService {
 
         DecompInterface decomp = null;
         try {
-            Function func = ServiceUtils.resolveFunction(program, addressStr);
-            if (func == null) return Response.err("No function found for " + addressStr);
+            Function func;
+            if (structured) {
+                Address entry = ServiceUtils.parseAddress(program, addressStr);
+                if (entry == null) return Response.err(ServiceUtils.getLastParseError());
+                func = program.getFunctionManager().getFunctionAt(entry);
+                if (func == null) return Response.err("No function entry at " + addressStr);
+            } else {
+                func = ServiceUtils.resolveFunction(program, addressStr);
+                if (func == null) return Response.err("No function found for " + addressStr);
+            }
 
             decomp = ServiceUtils.createConfiguredDecompiler(program);
             DecompileResults decompResult = decomp.decompileFunction(func, timeoutSeconds, new ConsoleTaskMonitor());
@@ -198,6 +206,7 @@ public class FunctionService {
                 return Response.err("Decompiler completed but returned null decompiled function.");
             }
 
+            if (structured) return FunctionNavigation.describe(programProvider, func, decompResult);
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("name", func.getName());
             out.put("address", func.getEntryPoint().toString(false));
@@ -564,6 +573,11 @@ public class FunctionService {
             @Param(value = "old_variable_name", source = ParamSource.BODY, aliases = {"oldName"}) String oldVarName,
             @Param(value = "new_variable_name", source = ParamSource.BODY, aliases = {"newName"}) String newVarName,
             @Param(value = "program", defaultValue = "") String programName) {
+        return renameVariableInFunction(functionName, functionAddress, oldVarName, newVarName, programName, null);
+    }
+
+    private Response renameVariableInFunction(String functionName, String functionAddress, String oldVarName,
+            String newVarName, String programName, String fileId) {
         ServiceUtils.ProgramOrError pe = ServiceUtils.getProgramOrError(programProvider, programName);
         if (pe.hasError()) return pe.error();
         Program program = pe.program();
@@ -621,6 +635,7 @@ public class FunctionService {
             AtomicBoolean successFlag = new AtomicBoolean(false);
 
             threadingStrategy.executeWrite(program, "Rename variable", () -> {
+                new EditorTarget.Guard(programName, fileId).verify(program);
                 if (commitRequired) {
                     HighFunctionDBUtil.commitParamsToDatabase(finalHighFunction, false,
                         ReturnCommitOption.NO_COMMIT, finalFunction.getSignatureSource());
@@ -713,7 +728,11 @@ public class FunctionService {
                    description = "Optional per-call override for naming enforcement: 'enforce' (reject "
                                + "low-quality names), 'warn' (write goes through with warnings), or 'off' "
                                + "(skip validation entirely). Omit to use the project/global setting.")
-                    String strictModeArg) {
+                    String strictModeArg,
+            @Param(value = "file_id", source = ParamSource.BODY, defaultValue = "",
+                   description = "Domain file identity from structured decompilation. Requires expected_name and exact program path.") String fileId,
+            @Param(value = "expected_name", source = ParamSource.BODY, defaultValue = "",
+                   description = "Native name observed before editing. Requires file_id and an exact entry address.") String expectedName) {
         ServiceUtils.ProgramOrError pe = ServiceUtils.getProgramOrError(programProvider, programName);
         if (pe.hasError()) return pe.error();
         Program program = pe.program();
@@ -726,6 +745,8 @@ public class FunctionService {
             return Response.err("New function name is required");
         }
 
+        Address guardedEntry = fileId != null || expectedName != null
+                ? ServiceUtils.parseAddress(program, functionAddrStr) : null;
         Function targetFunc = ServiceUtils.resolveFunction(program, functionAddrStr);
         if (targetFunc == null) {
             return Response.err("No function found for " + functionAddrStr);
@@ -790,6 +811,12 @@ public class FunctionService {
         try {
             threadingStrategy.executeWrite(program, "Rename function by address", () -> {
                 String oldName = targetFunc.getName();
+                EditorTarget.requirePlainText(targetFunc.getComment());
+                if (fileId != null || expectedName != null) {
+                    EditorTarget.check(program, programName, fileId);
+                    if (!oldName.equals(expectedName) || !targetFunc.getEntryPoint().equals(guardedEntry))
+                        throw new IllegalStateException("Function address or name changed, reload before renaming");
+                }
                 targetFunc.setName(newName, SourceType.USER_DEFINED);
                 success.set(true);
                 resultMsg.append("Success: Renamed function at ").append(functionAddrStr)
@@ -825,8 +852,11 @@ public class FunctionService {
         }
     }
 
-    /** Three-arg overload preserving the pre-v5.11.2 signature for the
-     * registry + headless dispatcher + bare programmatic callers. */
+    /** Preserve callers that do not opt in to file and name checks. */
+    public Response renameFunctionByAddress(String address, String newName, String program, String strictMode) {
+        return renameFunctionByAddress(address, newName, program, strictMode, null, null);
+    }
+
     public Response renameFunctionByAddress(String functionAddrStr, String newName, String programName) {
         return renameFunctionByAddress(functionAddrStr, newName, programName, null);
     }
@@ -971,6 +1001,11 @@ public class FunctionService {
      * Set a function's prototype with calling convention and program name support.
      */
     public PrototypeResult setFunctionPrototype(String functionAddrStr, String prototype, String callingConvention, String programName) {
+        return setFunctionPrototype(functionAddrStr, prototype, callingConvention, programName, null);
+    }
+
+    private PrototypeResult setFunctionPrototype(String functionAddrStr, String prototype, String callingConvention,
+            String programName, String fileId) {
         // Input validation
         ServiceUtils.ProgramOrError pe = ServiceUtils.getProgramOrError(programProvider, programName);
         if (pe.hasError()) return new PrototypeResult(false, pe.error().toJson());
@@ -1000,7 +1035,8 @@ public class FunctionService {
 
         try {
             threadingStrategy.executeRead(() -> {
-                applyFunctionPrototype(program, functionAddrStr, finalPrototype, finalConvention, success, errorMessage);
+                applyFunctionPrototype(program, functionAddrStr, finalPrototype, finalConvention, success, errorMessage,
+                        new EditorTarget.Guard(programName, fileId));
                 return null;
             });
         } catch (Exception e) {
@@ -1025,8 +1061,10 @@ public class FunctionService {
                                + "address is unambiguous.") String functionAddress,
             @Param(value = "prototype", source = ParamSource.BODY) String prototype,
             @Param(value = "calling_convention", source = ParamSource.BODY, defaultValue = "") String callingConvention,
-            @Param(value = "program", description = "Target program name", defaultValue = "") String programName) {
-        PrototypeResult result = setFunctionPrototype(functionAddress, prototype, callingConvention, programName);
+            @Param(value = "program", description = "Target program name", defaultValue = "") String programName,
+            @Param(value = "file_id", source = ParamSource.BODY, defaultValue = "",
+                   description = "Expected domain file ID. Requires an exact program path.") String fileId) {
+        PrototypeResult result = setFunctionPrototype(functionAddress, prototype, callingConvention, programName, fileId);
         if (result.isSuccess()) {
             List<String> warnings = new ArrayList<>();
             // Warn about __thiscall ECX auto-param limitation
@@ -1058,12 +1096,17 @@ public class FunctionService {
         }
     }
 
+    public Response setFunctionPrototypeEndpoint(String address, String prototype, String convention, String program) {
+        return setFunctionPrototypeEndpoint(address, prototype, convention, program, null);
+    }
+
     /**
      * Helper method that applies the function prototype within a transaction.
      * v3.0.1: Preserves existing plate comment across prototype changes.
      */
-    void applyFunctionPrototype(Program program, String functionAddrStr, String prototype,
-                                       String callingConvention, AtomicBoolean success, StringBuilder errorMessage) {
+    private void applyFunctionPrototype(Program program, String functionAddrStr, String prototype,
+                                       String callingConvention, AtomicBoolean success, StringBuilder errorMessage,
+                                       EditorTarget.Guard guard) {
         try {
             // Get the address and function
             Address addr = ServiceUtils.parseAddress(program, functionAddrStr);
@@ -1073,7 +1116,7 @@ public class FunctionService {
                 Msg.error(this, msg);
                 return;
             }
-            Function func = ServiceUtils.getFunctionForAddress(program, addr);
+            Function func = guard.function(program, addr);
 
             if (func == null) {
                 String msg = "Could not find function at address: " + functionAddrStr;
@@ -1088,7 +1131,7 @@ public class FunctionService {
             String savedPlateComment = func.getComment();
 
             // Use ApplyFunctionSignatureCmd to parse and apply the signature
-            parseFunctionSignatureAndApply(program, addr, prototype, callingConvention, success, errorMessage);
+            parseFunctionSignatureAndApply(program, addr, prototype, callingConvention, success, errorMessage, guard);
 
             // v3.0.1: Restore plate comment if it was wiped by prototype change
             if (savedPlateComment != null && !savedPlateComment.isEmpty()) {
@@ -1097,6 +1140,7 @@ public class FunctionService {
                     currentComment.startsWith("Setting prototype:")) {
                     int txRestore = program.startTransaction("Restore plate comment after prototype");
                     try {
+                        guard.verify(program);
                         func.setComment(savedPlateComment);
                         Msg.info(this, "Restored plate comment after prototype change for " + func.getName());
                     } finally {
@@ -1115,12 +1159,14 @@ public class FunctionService {
     /**
      * Parse and apply the function signature with error handling.
      */
-    void parseFunctionSignatureAndApply(Program program, Address addr, String prototype,
-                                              String callingConvention, AtomicBoolean success, StringBuilder errorMessage) {
+    private void parseFunctionSignatureAndApply(Program program, Address addr, String prototype,
+                                              String callingConvention, AtomicBoolean success, StringBuilder errorMessage,
+                                              EditorTarget.Guard guard) {
         // Use ApplyFunctionSignatureCmd to parse and apply the signature
         int txProto = program.startTransaction("Set function prototype");
         boolean signatureApplied = false;
         try {
+            guard.verify(program);
             // Get data type manager
             DataTypeManager dtm = program.getDataTypeManager();
 
@@ -1169,6 +1215,7 @@ public class FunctionService {
             int txConv = program.startTransaction("Set calling convention");
             boolean conventionApplied = false;
             try {
+                guard.verify(program);
                 conventionApplied = applyCallingConvention(program, addr, callingConvention, errorMessage);
                 if (conventionApplied) {
                     success.set(true);
@@ -1316,6 +1363,12 @@ public class FunctionService {
             @Param(value = "variable_name", source = ParamSource.BODY, aliases = {"variableName"}) String variableName,
             @Param(value = "new_type", source = ParamSource.BODY, aliases = {"newType"}) String newType,
             @Param(value = "program", defaultValue = "") String programName) {
+        return setLocalVariableType(functionAddrStr, variableName, newType, programName, null);
+    }
+
+    private Response setLocalVariableType(String functionAddrStr, String variableName, String newType,
+                                          String programName, String fileId) {
+        var guard = new EditorTarget.Guard(programName, fileId);
         // Input validation
         ServiceUtils.ProgramOrError pe = ServiceUtils.getProgramOrError(programProvider, programName);
         if (pe.hasError()) return pe.error();
@@ -1350,7 +1403,7 @@ public class FunctionService {
             threadingStrategy.executeRead(() -> {
                 try {
                     // Find the function
-                    Function func = ServiceUtils.getFunctionForAddress(program, addr);
+                    Function func = guard.function(program, addr);
                     if (func == null) {
                         resultMsg.append("Error: No function found at address ").append(functionAddrStr);
                         return null;
@@ -1443,7 +1496,7 @@ public class FunctionService {
 
                     // Apply the type change in a transaction
                     StringBuilder errorDetails = new StringBuilder();
-                    if (updateVariableType(program, symbol, dataType, success, errorDetails)) {
+                    if (updateVariableType(program, symbol, dataType, success, errorDetails, guard)) {
                         resultMsg.append("Success: Changed type of variable '").append(variableName)
                                 .append("' from '").append(oldType).append("' to '")
                                 .append(dataType.getName()).append("'")
@@ -1526,6 +1579,10 @@ public class FunctionService {
             @Param(value = "this_type", source = ParamSource.BODY, aliases = {"thisType"},
                    description = "Class type for this, e.g. 'MyWidget *' or 'MyWidget'. The base struct name becomes the function's class.") String thisType,
             @Param(value = "program", description = "Target program name", defaultValue = "") String programName) {
+        return setFunctionThisType(functionAddrStr, thisType, programName, null);
+    }
+
+    private Response setFunctionThisType(String functionAddrStr, String thisType, String programName, String fileId) {
 
         if (functionAddrStr == null || functionAddrStr.isEmpty()) {
             return Response.err("Function address is required");
@@ -1549,7 +1606,7 @@ public class FunctionService {
 
         try {
             threadingStrategy.executeWrite(program, "Associate function with class for 'this'", () -> {
-                Function func = ServiceUtils.getFunctionForAddress(program, addr);
+                Function func = new EditorTarget.Guard(programName, fileId).function(program, addr);
                 if (func == null) {
                     resultMsg.append("Error: No function found at ").append(functionAddrStr);
                     return null;
@@ -1664,11 +1721,17 @@ public class FunctionService {
             @Param(value = "function_address", paramType = "address", source = ParamSource.BODY) String functionAddress,
             @Param(value = "variable_name", source = ParamSource.BODY, aliases = {"parameter_name"}) String variableName,
             @Param(value = "new_type", source = ParamSource.BODY) String newType,
-            @Param(value = "program", defaultValue = "") String programName) {
+            @Param(value = "program", defaultValue = "") String programName,
+            @Param(value = "file_id", source = ParamSource.BODY, defaultValue = "",
+                   description = "Expected domain file ID. Requires an exact program path.") String fileId) {
         if ("this".equals(variableName)) {
-            return setFunctionThisType(functionAddress, newType, programName);
+            return setFunctionThisType(functionAddress, newType, programName, fileId);
         }
-        return setLocalVariableType(functionAddress, variableName, newType, programName);
+        return setLocalVariableType(functionAddress, variableName, newType, programName, fileId);
+    }
+
+    public Response setDecompilerVariableType(String address, String variable, String type, String program) {
+        return setDecompilerVariableType(address, variable, type, program, null);
     }
 
     static DataType resolveThisPointerType(DataTypeManager dtm, String thisType) {
@@ -1786,13 +1849,14 @@ public class FunctionService {
     /**
      * Apply the type update in a transaction.
      */
-    boolean updateVariableType(Program program, HighSymbol symbol, DataType dataType,
-                                       AtomicBoolean success, StringBuilder errorDetails) {
+    private boolean updateVariableType(Program program, HighSymbol symbol, DataType dataType,
+                                       AtomicBoolean success, StringBuilder errorDetails, EditorTarget.Guard guard) {
         int tx = program.startTransaction("Set variable type");
         boolean result = false;
         String storageInfo = "unknown";
 
         try {
+            guard.verify(program);
             // Get storage information for detailed logging
             try {
                 storageInfo = symbol.getStorage().toString();
@@ -3274,7 +3338,11 @@ public class FunctionService {
                                + "address is unambiguous.") String functionAddress,
             @Param(value = "variable_renames", source = ParamSource.BODY) Map<String, String> variableRenames,
             @Param(value = "force_individual", source = ParamSource.BODY, defaultValue = "false") boolean forceIndividual,
-            @Param(value = "program", defaultValue = "") String programName) {
+            @Param(value = "program", defaultValue = "") String programName,
+            @Param(value = "file_id", source = ParamSource.BODY, defaultValue = "",
+                   description = "Expected domain file ID. Requires an exact program path.") String fileId) {
+        if (forceIndividual)
+            return batchRenameVariablesIndividual(functionAddress, variableRenames, programName, fileId);
         ServiceUtils.ProgramOrError pe = ServiceUtils.getProgramOrError(programProvider, programName);
         if (pe.hasError()) return pe.error();
         Program program = pe.program();
@@ -3289,7 +3357,7 @@ public class FunctionService {
         final List<String> errors = new ArrayList<>();
         final List<String> warnings = new ArrayList<>();
         final AtomicReference<Function> funcRef = new AtomicReference<>(null);
-        final AtomicReference<Response> fallbackResult = new AtomicReference<>(null);
+        final AtomicBoolean fallback = new AtomicBoolean(false);
         final AtomicReference<String> errorRef = new AtomicReference<>(null);
 
         try {
@@ -3300,6 +3368,12 @@ public class FunctionService {
                 program.flushEvents();
 
                 try {
+                    try {
+                        new EditorTarget.Guard(programName, fileId).verify(program);
+                    } catch (IllegalStateException changed) {
+                        errorRef.set(changed.getMessage());
+                        return;
+                    }
 
                     Function func = program.getFunctionManager().getFunctionAt(addr);
                     funcRef.set(func);
@@ -3420,14 +3494,7 @@ public class FunctionService {
                 } catch (Exception e) {
                     // If batch operation fails, try individual operations as fallback
                     Msg.warn(this, "Batch rename variables failed, attempting individual operations: " + e.getMessage());
-                    try {
-                        // Try individual operations (transactions will be closed in finally)
-                        Response individualResult = batchRenameVariablesIndividual(functionAddress, variableRenames, programName);
-                        fallbackResult.set(individualResult);
-                    } catch (Exception fallbackE) {
-                        errorRef.set("Batch operation failed and fallback also failed: " + e.getMessage());
-                        Msg.error(this, "Both batch and individual rename operations failed", e);
-                    }
+                    fallback.set(true);
                 } finally {
                     // ALWAYS close transactions — nested transactions must be closed inner-first
                     program.endTransaction(eventTx, success.get());
@@ -3456,8 +3523,8 @@ public class FunctionService {
             });
 
             // Return fallback result if used
-            if (fallbackResult.get() != null) {
-                return fallbackResult.get();
+            if (fallback.get()) {
+                return batchRenameVariablesIndividual(functionAddress, variableRenames, programName, fileId);
             }
 
             if (errorRef.get() != null) {
@@ -3483,6 +3550,10 @@ public class FunctionService {
         } catch (Exception e) {
             return Response.err(e.getMessage());
         }
+    }
+
+    public Response batchRenameVariables(String address, Map<String, String> renames, boolean forceIndividual, String program) {
+        return batchRenameVariables(address, renames, forceIndividual, program, null);
     }
 
     public Response batchRenameVariables(String functionAddress, Map<String, String> variableRenames, boolean forceIndividual) {
@@ -3775,9 +3846,20 @@ public class FunctionService {
      * This method uses decompilation but is more reliable for persistence.
      */
     public Response batchRenameVariablesIndividual(String functionAddress, Map<String, String> variableRenames, String programName) {
+        return batchRenameVariablesIndividual(functionAddress, variableRenames, programName, null);
+    }
+
+    private Response batchRenameVariablesIndividual(String functionAddress, Map<String, String> variableRenames,
+            String programName, String fileId) {
+        if (variableRenames == null || variableRenames.isEmpty()) return Response.err("No variable renames provided");
         ServiceUtils.ProgramOrError pe = ServiceUtils.getProgramOrError(programProvider, programName);
         if (pe.hasError()) return pe.error();
         Program program = pe.program();
+        try {
+            new EditorTarget.Guard(programName, fileId).verify(program);
+        } catch (IllegalStateException changed) {
+            return Response.err(changed.getMessage());
+        }
 
         // Resolve address before entering SwingUtilities lambda
         Address addr = ServiceUtils.parseAddress(program, functionAddress);
@@ -3812,9 +3894,9 @@ public class FunctionService {
             String newName = entry.getValue();
 
             try {
-                Response renameResult = renameVariableInFunction(functionName[0], oldName, newName, programName);
+                Response renameResult = renameVariableInFunction(null, functionAddress, oldName, newName, programName, fileId);
                 String resultText = renameResult.toJson();
-                if (resultText.equals("Variable renamed")) {
+                if (renameResult instanceof Response.Ok) {
                     variablesRenamed.incrementAndGet();
                 } else {
                     variablesFailed.incrementAndGet();

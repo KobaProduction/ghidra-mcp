@@ -365,11 +365,16 @@ public class ListingService {
         return ServiceUtils.listed("functions", functions);
     }
 
+    public Response listFunctionsEnhanced(int offset, int limit, String programName) {
+        return listFunctionsEnhanced(offset, limit, programName, null);
+    }
+
     @McpTool(path = "/list_functions_enhanced", description = "List functions with thunk/external flags as JSON", category = "listing")
     public Response listFunctionsEnhanced(
             @Param(value = "offset", defaultValue = "0") int offset,
             @Param(value = "limit", defaultValue = "10000") int limit,
-            @Param(value = "program", description = "Target program name (omit to use the active program — always specify when multiple programs are open)", defaultValue = "") String programName) {
+            @Param(value = "program", description = "Target program name or exact project path", defaultValue = "") String programName,
+            @Param(value = "filter", defaultValue = "", description = "Case insensitive function name or address substring, applied before pagination") String filter) {
         ServiceUtils.ProgramOrError pe = ServiceUtils.getProgramOrError(programProvider, programName);
         if (pe.hasError()) return pe.error();
         Program program = pe.program();
@@ -378,15 +383,18 @@ public class ListingService {
         int count = 0;
         int skipped = 0;
 
+        String query = filter == null ? "" : filter.strip().toLowerCase(java.util.Locale.ROOT);
         for (Function func : program.getFunctionManager().getFunctions(true)) {
+            if (count >= limit) break;
+            if (!query.isEmpty() && !EditorTarget.matches(func, query)) continue;
             if (skipped < offset) {
                 skipped++;
                 continue;
             }
-            if (count >= limit) break;
 
             Map<String, Object> funcItem = new LinkedHashMap<>();
             funcItem.putAll(ServiceUtils.addressToJson(func.getEntryPoint(), program));
+            funcItem.put("address_full", func.getEntryPoint().toString(true));
             funcItem.put("name", func.getName());
             funcItem.put("isThunk", "thunk".equals(AnalysisService.classifyFunction(func, program)));
             funcItem.put("isExternal", func.isExternal());
@@ -394,8 +402,11 @@ public class ListingService {
             count++;
         }
 
+        var file = program.getDomainFile();
         return Response.ok(JsonHelper.mapOf(
                 "functions", functions,
+                "program", file == null ? null : file.getPathname(),
+                "file_id", file == null ? null : file.getFileID(),
                 "count", count,
                 "offset", offset,
                 "limit", limit

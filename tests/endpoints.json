@@ -699,7 +699,8 @@
         "address",
         "name",
         "labels",
-        "program"
+        "program",
+        "file_id"
       ],
       "description": "Create label"
     },
@@ -946,7 +947,7 @@
         "timeout",
         "structured"
       ],
-      "description": "Decompile function"
+      "description": "Decompile a function. Single structured mode requires an exact entry address and includes verified call links, file IDs, source spans and callers."
     },
     {
       "path": "/delete_bookmark",
@@ -2050,7 +2051,8 @@
       "params": [
         "offset",
         "limit",
-        "program"
+        "program",
+        "filter"
       ],
       "description": "List functions with metadata"
     },
@@ -2571,7 +2573,9 @@
         "old_name",
         "new_name",
         "program",
-        "strict_mode"
+        "strict_mode",
+        "file_id",
+        "expected_name"
       ],
       "description": "Rename function by name"
     },
@@ -2606,7 +2610,8 @@
         "function_address",
         "variable_renames",
         "force_individual",
-        "program"
+        "program",
+        "file_id"
       ],
       "description": "Batch rename variables"
     },
@@ -2982,7 +2987,9 @@
         "address",
         "comment",
         "type",
-        "program"
+        "program",
+        "file_id",
+        "previous"
       ],
       "description": "Set a listing comment of a given kind (plate/pre/eol/post/repeatable) at ANY address, including data addresses. Symmetric writer for get_comment; sets a PLATE comment on a function or a data global alike."
     },
@@ -3018,7 +3025,8 @@
         "function_address",
         "prototype",
         "calling_convention",
-        "program"
+        "program",
+        "file_id"
       ],
       "description": "Set function prototype (return type, param types, calling convention). NOTE: the function name in the prototype string does NOT rename the function â€” call rename_function separately if needed."
     },
@@ -3131,7 +3139,8 @@
         "function_address",
         "variable_name",
         "new_type",
-        "program"
+        "program",
+        "file_id"
       ],
       "description": "Set the data type of a function variable (local OR parameter) by name at the decompiler (high-level) layer. Pass variable_name='this' to type a __thiscall/__fastcall implicit this. Replaces set_local_variable_type / set_parameter_type / set_decompiler_variable_type."
     },

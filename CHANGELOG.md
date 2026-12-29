@@ -1,3 +1,30 @@
+## Native function editor and call navigation
+
+- Single-function `decompile_function` with `structured=true` requires an exact
+  function entry address and returns the exact
+  project path, file ID, qualified entry address, signature, pseudocode, calls
+  and callers. Call spans use 1-based lines and 0-based UTF-16 offsets with an
+  exclusive end. Listing-only calls have no span. Check `calls_truncated` and
+  `callers_truncated` for incomplete navigation lists.
+- External calls require a native library association to a specific project
+  program. Open the reported path when the reason is `program_closed`, then
+  refresh the original function. A target requires a matching entry address
+  or a unique exact export in the mapped program. Unresolved calls report a
+  reason without a fabricated address. The reader never opens other programs.
+  Resolved links, mapped closed targets and callers include the destination
+  file ID. Recheck that ID, path and address after following a link.
+- `list_functions_enhanced` accepts a case-insensitive name or address filter
+  before pagination. `get_comment` also returns program, file ID and full address.
+  Supply `file_id` and `previous` to `set_comment`, or `file_id` and
+  `expected_name` to `rename_function`, to compare the observed value inside
+  the transaction. Use exact program paths and entry addresses for guarded edits.
+  Function renames, including legacy requests, and guarded comment edits protect
+  semantic evidence, which must use the annotation tools.
+- Supply `file_id` and the absolute program path to `create_label`,
+  `set_function_prototype`, `set_variable_type` and `rename_variables` for
+  transaction-time identity checks, including individual variable retries.
+  Existing callers can continue omitting the ID.
+
 ## Native project statistics and annotations
 
 - Read function metadata from open programs or scoped, read-only domain objects.

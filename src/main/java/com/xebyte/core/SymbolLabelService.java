@@ -200,13 +200,15 @@ public class SymbolLabelService {
                    description = "Label name (single mode).") String labelName,
             @Param(value = "labels", source = ParamSource.BODY, defaultValue = "[]",
                    description = "Bulk mode: array of {address, name} objects. When non-empty, address/name are ignored.") List<Map<String, String>> labels,
-            @Param(value = "program", defaultValue = "") String programName) {
+            @Param(value = "program", defaultValue = "") String programName,
+            @Param(value = "file_id", source = ParamSource.BODY, defaultValue = "",
+                   description = "Expected domain file ID. Requires an exact program path.") String fileId) {
         ServiceUtils.ProgramOrError pe = ServiceUtils.getProgramOrError(programProvider, programName);
         if (pe.hasError()) return pe.error();
         Program program = pe.program();
 
         if (labels != null && !labels.isEmpty()) {
-            return batchCreateLabels(labels, programName);
+            return batchCreateLabels(labels, programName, fileId);
         }
         if (addressStr == null || addressStr.isEmpty()) {
             return Response.err("Address is required (or pass labels[] for bulk)");
@@ -241,6 +243,7 @@ public class SymbolLabelService {
 
             int transactionId = program.startTransaction("Create Label");
             try {
+                new EditorTarget.Guard(programName, fileId).verify(program);
                 Symbol newSymbol = symbolTable.createLabel(address, labelName, SourceType.USER_DEFINED);
                 if (newSymbol != null) {
                     List<String> labelWarnings = NamingConventions.validateLabelName(labelName);
@@ -266,6 +269,10 @@ public class SymbolLabelService {
         }
     }
 
+    public Response createLabel(String address, String name, List<Map<String, String>> labels, String program) {
+        return createLabel(address, name, labels, program, null);
+    }
+
     public Response batchCreateLabels(List<Map<String, String>> labels) {
         return batchCreateLabels(labels, null);
     }
@@ -274,6 +281,10 @@ public class SymbolLabelService {
     public Response batchCreateLabels(
             @Param(value = "labels", source = ParamSource.BODY) List<Map<String, String>> labels,
             @Param(value = "program", defaultValue = "") String programName) {
+        return batchCreateLabels(labels, programName, null);
+    }
+
+    private Response batchCreateLabels(List<Map<String, String>> labels, String programName, String fileId) {
         ServiceUtils.ProgramOrError pe = ServiceUtils.getProgramOrError(programProvider, programName);
         if (pe.hasError()) return pe.error();
         Program program = pe.program();
@@ -291,6 +302,7 @@ public class SymbolLabelService {
             SwingUtilities.invokeAndWait(() -> {
                 int tx = program.startTransaction("Batch Create Labels");
                 try {
+                    new EditorTarget.Guard(programName, fileId).verify(program);
                     SymbolTable symbolTable = program.getSymbolTable();
 
                     for (Map<String, String> labelEntry : labels) {
@@ -359,6 +371,8 @@ public class SymbolLabelService {
             return Response.err(e.getMessage());
         }
 
+        if (fileId != null && successCount.get() == 0 && !errors.isEmpty())
+            return Response.err(String.join("; ", errors));
         Map<String, Object> result = JsonHelper.mapOf(
                 "success", true,
                 "labels_created", successCount.get(),
