@@ -83,6 +83,11 @@ if (ghidraDir) {
 }
 
 dependencies {
+    implementation 'io.opentelemetry:opentelemetry-sdk:1.49.0'
+    implementation('io.opentelemetry:opentelemetry-exporter-otlp:1.49.0') {
+        exclude group: 'io.opentelemetry', module: 'opentelemetry-exporter-sender-okhttp'
+    }
+    runtimeOnly 'io.opentelemetry:opentelemetry-exporter-sender-jdk:1.49.0'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.mockito:mockito-core:5.23.0'
 }

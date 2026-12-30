@@ -44,6 +44,29 @@
         <url>http://github.com/bethington/ghidra-mcp/tree/main</url>
     </scm>
     <dependencies>
+        <!-- The headless worker exports directly over the JDK HTTP client. -->
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-sdk</artifactId>
+            <version>1.49.0</version>
+        </dependency>
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-exporter-otlp</artifactId>
+            <version>1.49.0</version>
+            <exclusions>
+                <exclusion>
+                    <groupId>io.opentelemetry</groupId>
+                    <artifactId>opentelemetry-exporter-sender-okhttp</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-exporter-sender-jdk</artifactId>
+            <version>1.49.0</version>
+            <scope>runtime</scope>
+        </dependency>
         <!-- Ghidra dependencies (installed locally via mvn install:install-file) -->
         <dependency>
             <groupId>ghidra</groupId>

@@ -431,7 +431,7 @@ public class HeadlessManagementService {
         if (success) {
             return Response.ok(JsonHelper.mapOf("success", true, "project", programProvider.getProjectName()));
         }
-        return Response.err("Failed to open project: " + projectPath);
+        return Response.err(programProvider.openFailure(projectPath));
     }
 
     @McpTool(path = "/close_project", method = "POST", description = "Close the currently open project", category = "headless")

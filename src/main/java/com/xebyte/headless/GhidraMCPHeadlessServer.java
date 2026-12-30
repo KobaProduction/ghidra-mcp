@@ -75,6 +75,7 @@ public class GhidraMCPHeadlessServer implements GhidraLaunchable {
     private HeadlessEndpointHandler endpointHandler;
     private HeadlessManagementService managementService;
     private int registeredEndpointCount;
+    private NativeTelemetry telemetry;
 
     // Ghidra server connection manager
     private GhidraServerManager serverManager;
@@ -104,6 +105,7 @@ public class GhidraMCPHeadlessServer implements GhidraLaunchable {
         // Parse command line arguments
         parseArgs(args);
         operations = new WorkerOperations(System.getenv(), port);
+        telemetry = NativeTelemetry.start(System.getenv(), port);
 
         // Initialize Ghidra in headless mode
         initializeGhidra(layout);
@@ -689,12 +691,13 @@ public class GhidraMCPHeadlessServer implements GhidraLaunchable {
             boolean saved = false;
             for (int attempt = 1; attempt <= 3 && !saved; attempt++) {
                 try {
-                    Response result = new ProgramScriptService(programProvider, threadingStrategy)
-                            .saveAllOpenPrograms();
-                    System.out.println("Shutdown program save attempt " + attempt + ": " + result.toJson());
+                    var service = new ProgramScriptService(programProvider, threadingStrategy);
+                    Response result = telemetry == null ? service.saveAllOpenPrograms()
+                            : telemetry.shutdownSave(service::saveAllOpenPrograms);
                     saved = HeadlessProgramProvider.allProgramsSaved(result);
+                    System.out.println("Shutdown program save attempt " + attempt + " success=" + saved);
                 } catch (Throwable saveError) {
-                    System.err.println("Shutdown program save attempt " + attempt + " failed: " + saveError);
+                    System.err.println("Shutdown program save attempt " + attempt + " failed: " + saveError.getClass().getSimpleName());
                 }
                 if (!saved && attempt < 3) {
                     try {
@@ -741,6 +744,7 @@ public class GhidraMCPHeadlessServer implements GhidraLaunchable {
             }
         }
 
+        if (telemetry != null) telemetry.close();
         System.out.println("Server stopped");
     }
 
@@ -794,7 +798,10 @@ public class GhidraMCPHeadlessServer implements GhidraLaunchable {
             switch (path) {
                 case WorkerOperations.PATH, "/health", "/check_connection", "/mcp/schema", "/get_version" ->
                     handler.handle(exchange);
-                default -> operations.handle(exchange, handler);
+                default -> {
+                    if (telemetry == null) operations.handle(exchange, handler);
+                    else telemetry.observe(path, exchange, operations, handler);
+                }
             }
         });
     }
@@ -811,6 +818,7 @@ public class GhidraMCPHeadlessServer implements GhidraLaunchable {
 
     private void sendResponse(HttpExchange exchange, String response) throws IOException {
         byte[] bytes = response.getBytes(StandardCharsets.UTF_8);
+        if (telemetry != null) telemetry.response(response);
         if (operations.capture(bytes)) return;
         exchange.getResponseHeaders().set("Content-Type", "text/plain; charset=UTF-8");
         // No Access-Control-Allow-Origin: the bridge is a same-host CLI

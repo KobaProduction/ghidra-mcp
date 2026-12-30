@@ -110,6 +110,11 @@ public interface ProgramProvider {
             "Opening project programs is not supported by this program provider");
     }
 
+    /** Distinguish an absent project path from an existing file that failed to open. */
+    default Program openProgramFromProjectChecked(String path) throws java.io.FileNotFoundException {
+        return openProgramFromProject(path);
+    }
+
     /**
      * Import a binary into this provider's active project.
      *

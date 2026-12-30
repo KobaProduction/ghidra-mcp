@@ -22,7 +22,7 @@ public class HardeningWiringTest extends TestCase {
     private static String read(String... parts) throws IOException {
         Path p = Paths.get("src", "main", "java", "com", "xebyte");
         for (String s : parts) p = p.resolve(s);
-        return new String(Files.readAllBytes(p), StandardCharsets.UTF_8);
+        return new String(Files.readAllBytes(p), StandardCharsets.UTF_8).replace("\r\n", "\n");
     }
 
     /** The TCP request wrapper must invoke the cross-origin guard. */

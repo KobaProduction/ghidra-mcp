@@ -44,7 +44,7 @@ public class RunGhidraScriptProgramPropagationTest extends TestCase {
             "ProgramScriptService.java");
 
     private String readSource() throws IOException {
-        return new String(Files.readAllBytes(SOURCE), StandardCharsets.UTF_8);
+        return new String(Files.readAllBytes(SOURCE), StandardCharsets.UTF_8).replace("\r\n", "\n");
     }
 
     /** Extract the body of the {@code @McpTool(path = "/<path>", ...)}-

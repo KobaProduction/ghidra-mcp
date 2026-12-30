@@ -1485,6 +1485,44 @@ public class ProgramScriptService {
         return saveProgram(pe.program(), null, null);
     }
 
+    private static final class ProtectedChanges extends IOException {
+        ProtectedChanges() {
+            super("File is read-only. Modified program remains open.");
+        }
+    }
+
+    private boolean persistChanges(Program program, ghidra.framework.model.DomainFile file)
+            throws IOException, ghidra.util.exception.CancelledException {
+        boolean writableProject = file.isInWritableProject();
+        if (!writableProject && file.getProjectLocator() == null) {
+            throw new IOException("Program is not attached to a writable project "
+                + "(transient DomainFileProxy). Load it with a project open before saving.");
+        }
+        if (!writableProject || !program.canSave() || file.isReadOnly()) {
+            if (program.isChanged()) throw new ProtectedChanges();
+            return false;
+        }
+        // A clean program can still have pending analysis. Recheck after draining
+        // the analysis queue on every attempt, including a transaction-lock retry.
+        if (!program.isChanged() && !AutoAnalysisManager.hasAutoAnalysisManager(program)) return false;
+        var written = new java.util.concurrent.atomic.AtomicBoolean();
+        saveWithRetry(program, () -> {
+            if (!program.isChanged()) return;
+            if (!program.canSave() || file.isReadOnly()) throw new ProtectedChanges();
+            file.save(new ConsoleTaskMonitor());
+            if (program.isChanged()) throw new IOException("Program still modified after save");
+            written.set(true);
+        });
+        return written.get();
+    }
+
+    private void saveBeforeClose(Program program) throws IOException, ghidra.util.exception.CancelledException {
+        var file = program.getDomainFile();
+        if (file == null) throw new IOException("Cannot save detached program before close");
+        program.flushEvents();
+        persistChanges(program, file);
+    }
+
     Response saveProgram(Program program, String path, String fileId) {
         final AtomicReference<Map<String, Object>> resultData = new AtomicReference<>();
         final AtomicReference<String> errorMsg = new AtomicReference<>();
@@ -1498,12 +1536,13 @@ public class ProgramScriptService {
                         errorMsg.set("Program has no domain file");
                         return;
                     }
-                    saveWithRetry(program, () -> df.save(new ConsoleTaskMonitor()));
+                    boolean written = persistChanges(program, df);
                     resultData.set(JsonHelper.mapOf(
+                        "unchanged", !written,
                         "success", true,
                         "program", program.getName(),
                         "path", df.getPathname(), "file_id", df.getFileID(),
-                        "message", "Program saved successfully"
+                        "message", written ? "Program saved successfully" : "No pending changes"
                     ));
                 } catch (Throwable e) {
                     String msg = e.getMessage() != null ? e.getMessage() : e.toString();
@@ -1535,6 +1574,7 @@ public class ProgramScriptService {
             return Response.ok(JsonHelper.mapOf(
                 "success", true,
                 "saved_count", 0,
+                "unchanged_count", 0,
                 "open_program_count", 0,
                 "programs", List.of(),
                 "errors", List.of(),
@@ -1545,6 +1585,7 @@ public class ProgramScriptService {
         final AtomicReference<List<Map<String, Object>>> saved = new AtomicReference<>(new ArrayList<>());
         final AtomicReference<List<Map<String, Object>>> errors = new AtomicReference<>(new ArrayList<>());
 
+        AtomicInteger unchanged = new AtomicInteger();
         Runnable saveTask = () -> {
             Set<Program> seen = Collections.newSetFromMap(new IdentityHashMap<>());
             for (Program program : programs) {
@@ -1562,21 +1603,12 @@ public class ProgramScriptService {
                         continue;
                     }
                     info.put("path", df.getPathname());
-                    // A DomainFile that is not in a writable project is a proxy
-                    // (no on-disk location) \u2014 calling save() on it throws the
-                    // cryptic "Location does not exist for a save operation!".
-                    // Surface a specific message so callers know to re-load
-                    // with an active project open.
-                    if (!df.isInWritableProject()) {
-                        info.put("error",
-                            "Program is not attached to a writable project "
-                            + "(transient DomainFileProxy); re-load it with a "
-                            + "project open before saving.");
-                        errors.get().add(info);
-                        continue;
-                    }
-                    saveWithRetry(program, () -> df.save(new ConsoleTaskMonitor()));
-                    saved.get().add(info);
+                    if (persistChanges(program, df)) saved.get().add(info);
+                    else unchanged.incrementAndGet();
+                } catch (ProtectedChanges protectedFile) {
+                    info.put("error_code", "dirty_read_only");
+                    info.put("error", protectedFile.getMessage());
+                    errors.get().add(info);
                 } catch (Throwable e) {
                     info.put("error", e.getMessage() != null ? e.getMessage() : e.toString());
                     errors.get().add(info);
@@ -1596,13 +1628,21 @@ public class ProgramScriptService {
                     (e.getMessage() != null ? e.getMessage() : e.toString()));
         }
 
-        return Response.ok(JsonHelper.mapOf(
+        var receipt = JsonHelper.mapOf(
             "success", errors.get().isEmpty(),
             "saved_count", saved.get().size(),
-            "open_program_count", programs.length,
+            "unchanged_count", unchanged.get(),
+            "open_program_count", saved.get().size() + unchanged.get() + errors.get().size(),
             "programs", saved.get(),
             "errors", errors.get()
-        ));
+        );
+        if (!errors.get().isEmpty()) {
+            boolean protectedFile = errors.get().stream()
+                .anyMatch(item -> "dirty_read_only".equals(item.get("error_code")));
+            receipt.put("error", protectedFile ? "File is read-only. Modified program remains open."
+                    : "Native save did not succeed. Inspect the failed programs.");
+        }
+        return Response.ok(receipt);
     }
 
     /**
@@ -1675,12 +1715,7 @@ public class ProgramScriptService {
                             if (!programMatches(program, search)) {
                                 continue;
                             }
-                            if (save && program.isChanged()) {
-                                ghidra.framework.model.DomainFile df = program.getDomainFile();
-                                if (df != null && df.isInWritableProject()) {
-                                    saveWithRetry(program, () -> df.save(new ConsoleTaskMonitor()));
-                                }
-                            }
+                            if (save) saveBeforeClose(program);
                             // ignoreChanges=true unconditionally: we have already
                             // decided the fate of any unsaved edits above (saved,
                             // or deliberately left to be discarded), so Ghidra must
@@ -1713,14 +1748,7 @@ public class ProgramScriptService {
                     if (!programMatches(program, search)) {
                         continue;
                     }
-                    if (save && program.isChanged()) {
-                        if (!program.canSave()) {
-                            throw new IOException("Cannot save changed program before close: " + program.getName());
-                        }
-                        program.flushEvents();
-                        saveWithRetry(program, () -> program.save(
-                            "Save changes before closing program", ghidra.util.task.TaskMonitor.DUMMY));
-                    }
+                    if (save) saveBeforeClose(program);
                     if (programProvider.closeProgram(program)) {
                         closedCount.incrementAndGet();
                     }
@@ -1930,22 +1958,15 @@ public class ProgramScriptService {
 
         Program targetProgram = null;
 
-        // Find program by name (case-insensitive match)
         for (Program prog : programs) {
-            if (prog.getName().equalsIgnoreCase(programName.trim())) {
-                targetProgram = prog;
-                break;
+            boolean matches = programName.startsWith("/")
+                ? prog.getDomainFile() != null && programName.equals(prog.getDomainFile().getPathname())
+                : prog.getName().equalsIgnoreCase(programName);
+            if (!matches) continue;
+            if (targetProgram != null) {
+                return Response.err("Ambiguous program name. Select an exact project path.");
             }
-        }
-
-        // If not found by exact name, try partial match on path
-        if (targetProgram == null) {
-            for (Program prog : programs) {
-                if (prog.getDomainFile().getPathname().toLowerCase().contains(programName.toLowerCase())) {
-                    targetProgram = prog;
-                    break;
-                }
-            }
+            targetProgram = prog;
         }
 
         if (targetProgram == null) {
@@ -2336,7 +2357,7 @@ public class ProgramScriptService {
 
         if (tool == null) {
             try {
-                Program program = programProvider.openProgramFromProject(path);
+                Program program = programProvider.openProgramFromProjectChecked(path);
                 if (program == null) {
                     return Response.err("Failed to open program from project in headless mode: " + path);
                 }
@@ -2361,6 +2382,8 @@ public class ProgramScriptService {
                     "auto_analyzed", analyzed,
                     "function_count", program.getFunctionManager().getFunctionCount()
                 ));
+            } catch (java.io.FileNotFoundException missing) {
+                return Response.err("Program not found in project: " + path);
             } catch (UnsupportedOperationException e) {
                 return Response.err("Headless program open is not supported by this provider: " + e.getMessage());
             } catch (Exception e) {

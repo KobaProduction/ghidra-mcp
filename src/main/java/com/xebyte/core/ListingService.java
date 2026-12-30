@@ -30,6 +30,28 @@ public class ListingService {
     // Listing endpoints
     // ========================================================================
 
+    // Ghidra counts imports but getFunctions(true) enumerates only memory.
+    // Append imports lazily to keep existing offsets for functions with bodies.
+    static Iterable<Function> allFunctions(FunctionManager manager) {
+        return () -> new Iterator<Function>() {
+            private FunctionIterator current = manager.getFunctions(true);
+            private boolean external;
+
+            @Override public boolean hasNext() {
+                if (!external && !current.hasNext()) {
+                    current = manager.getExternalFunctions();
+                    external = true;
+                }
+                return current.hasNext();
+            }
+
+            @Override public Function next() {
+                if (!hasNext()) throw new NoSuchElementException();
+                return current.next();
+            }
+        };
+    }
+
     @McpTool(path = "/list_methods", description = "List all function names with pagination", category = "listing")
     public Response getAllFunctionNames(
             @Param(value = "offset", defaultValue = "0") int offset,
@@ -40,7 +62,7 @@ public class ListingService {
         Program program = pe.program();
 
         List<String> names = new ArrayList<>();
-        for (Function f : program.getFunctionManager().getFunctions(true)) {
+        for (Function f : allFunctions(program.getFunctionManager())) {
             names.add(f.getName());
         }
         return ServiceUtils.paged("methods", names, offset, limit);
@@ -312,7 +334,7 @@ public class ListingService {
         Listing programListing = program.getListing();
 
         List<Map<String, Object>> matches = new ArrayList<>();
-        for (Function func : program.getFunctionManager().getFunctions(true)) {
+        for (Function func : allFunctions(program.getFunctionManager())) {
             String name = func.getName();
             if (!nameNeedle.isEmpty() && !name.toLowerCase(Locale.ROOT).contains(nameNeedle)) {
                 continue;
@@ -356,10 +378,10 @@ public class ListingService {
         Program program = pe.program();
 
         List<Map<String, Object>> functions = new ArrayList<>();
-        for (Function func : program.getFunctionManager().getFunctions(true)) {
+        for (Function func : allFunctions(program.getFunctionManager())) {
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("name", func.getName());
-            entry.put("address", func.getEntryPoint().toString(false));
+            entry.putAll(ServiceUtils.addressToJson(func.getEntryPoint(), program));
             functions.add(entry);
         }
         return ServiceUtils.listed("functions", functions);
@@ -384,7 +406,7 @@ public class ListingService {
         int skipped = 0;
 
         String query = filter == null ? "" : filter.strip().toLowerCase(java.util.Locale.ROOT);
-        for (Function func : program.getFunctionManager().getFunctions(true)) {
+        for (Function func : allFunctions(program.getFunctionManager())) {
             if (count >= limit) break;
             if (!query.isEmpty() && !EditorTarget.matches(func, query)) continue;
             if (skipped < offset) {

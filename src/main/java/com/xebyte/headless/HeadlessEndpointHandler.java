@@ -439,7 +439,7 @@ public class HeadlessEndpointHandler {
                 String projectName = hpp.getProjectName();
                 return "{\"success\": true, \"project\": \"" + escapeJson(projectName) + "\"}";
             } else {
-                return "{\"error\": \"Failed to open project: " + escapeJson(projectPath) + "\"}";
+                return "{\"error\": \"" + escapeJson(hpp.openFailure(projectPath)) + "\"}";
             }
         }
 

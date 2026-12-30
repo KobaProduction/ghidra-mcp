@@ -532,7 +532,7 @@ public class FunctionService {
 
         try {
             Function func = ServiceUtils.resolveFunction(program, addressStr);
-            if (func == null) return Response.err("No function found for " + addressStr);
+            if (func == null) return missingFunction(program, addressStr);
 
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("name", func.getName());
@@ -550,6 +550,28 @@ public class FunctionService {
         } catch (Exception e) {
             return Response.err("Error getting function: " + e.getMessage());
         }
+    }
+
+    /** A missing address lookup is not evidence that the program handle disappeared. */
+    private static Response missingFunction(Program program, String selector) {
+        Address address = ServiceUtils.parseAddress(program, selector);
+        String reason;
+        if (address == null) {
+            reason = "unknown symbol or address space; use a native qualified address";
+        } else if (address.isExternalAddress()) {
+            reason = "external location; inspect the library binding and open its mapped program";
+        } else if (!program.getMemory().contains(address)) {
+            reason = "outside program memory; check the selected program and image base";
+        } else if (program.getListing().getInstructionContaining(address) != null) {
+            reason = "instruction outside a defined function";
+        } else {
+            reason = "mapped address without a defined function";
+        }
+        var file = program.getDomainFile();
+        String path = file == null ? program.getName() : file.getPathname();
+        return Response.err("No function found for " + selector + " in " + path + " (" + reason
+            + "). Image base " + program.getImageBase().toString(true)
+            + ". Use the function list to verify existing entry points.");
     }
 
     // Backward compatibility overload

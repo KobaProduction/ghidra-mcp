@@ -79,6 +79,71 @@ public class FunctionNavigationTest {
                 f.getProgram().getDomainFile().getPathname(), 20, true));
     }
 
+    @Test public void lookupDistinguishesUnmappedUnclassifiedAndDefinedAddresses() throws Exception {
+        Program program = load("/Boot", "90c390c3");
+        var entry = program.getMinAddress().add(2);
+        String address = entry.toString(true);
+        assertTrue(functions.getFunctionByAddress(address, PATH).toJson()
+            .contains("mapped address without a defined function"));
+        assertTrue(functions.getFunctionByAddress(entry.add(100).toString(true), PATH).toJson()
+            .contains("outside program memory"));
+        assertNull(program.getFunctionManager().getFunctionAt(entry));
+        function(program, "ReadTemperature", 2, 2);
+        for (String selector : new String[]{address, entry.toString(false),
+                "0x" + entry.toString(false), entry.add(1).toString(true)}) {
+            var result = ok(functions.getFunctionByAddress(selector, PATH));
+            assertEquals(address, result.get("address_full").getAsString());
+            assertEquals(PATH, result.get("program").getAsString());
+        }
+        assertTrue(provider.openProject(project.getProject().getProjectLocator().getMarkerFile().getPath()));
+        assertSame(program, provider.getProgram(PATH));
+        assertTrue(program.isChanged());
+        var service = new ProgramScriptService(provider, new DirectThreadingStrategy());
+        assertEquals(1, ok(service.saveAllOpenPrograms()).get("saved_count").getAsInt());
+        var next = ok(service.saveAllOpenPrograms());
+        assertTrue(next.get("success").getAsBoolean());
+        assertEquals(0, next.get("saved_count").getAsInt());
+        assertEquals(1, next.get("unchanged_count").getAsInt());
+    }
+
+    @Test public void mixedSaveSkipsCleanProjectCopiesAndRetainsDirtyOnes() throws Exception {
+        Program original = load("/Boot", "90c390c3");
+        var file = original.getDomainFile();
+        var copy = (Program) file.getReadOnlyDomainObject(this,
+            ghidra.framework.model.DomainFile.DEFAULT_VERSION, ghidra.util.task.TaskMonitor.DUMMY);
+        try {
+            assertNotSame(original, copy);
+            assertFalse(copy.getDomainFile().isInWritableProject());
+            assertNotNull(copy.getDomainFile().getProjectLocator());
+            assertFalse(copy.isChanged());
+            var handles = mock(ProgramProvider.class);
+            when(handles.getAllOpenPrograms()).thenReturn(new Program[]{original, copy, original});
+            var service = new ProgramScriptService(handles, new DirectThreadingStrategy());
+            function(original, "FirstChange", 0, 2);
+            var clean = ok(service.saveAllOpenPrograms());
+            assertTrue(clean.toString(), clean.get("success").getAsBoolean());
+            assertEquals(2, clean.get("open_program_count").getAsInt());
+            assertEquals(1, clean.get("saved_count").getAsInt());
+            assertEquals(1, clean.get("unchanged_count").getAsInt());
+
+            function(copy, "LocalChange", 0, 2);
+            function(original, "NextChange", 2, 2);
+            for (int expected : new int[]{1, 0}) {
+                var receipt = ok(service.saveAllOpenPrograms());
+                assertFalse(receipt.toString(), receipt.get("success").getAsBoolean());
+                assertEquals(expected, receipt.get("saved_count").getAsInt());
+                assertEquals(1 - expected, receipt.get("unchanged_count").getAsInt());
+                var errors = receipt.getAsJsonArray("errors");
+                assertEquals(1, errors.size());
+                assertEquals("dirty_read_only", errors.get(0).getAsJsonObject().get("error_code").getAsString());
+                assertFalse(original.isChanged());
+                assertTrue(copy.isChanged());
+            }
+        } finally {
+            copy.release(this);
+        }
+    }
+
     @Test public void spansAreNativeTokensNotTextMatchesAndCallersRetainBothSites() throws Exception {
         Program program = load("/Boot", "e806000000e801000000c3c3");
         var callee = function(program, "ReadTemperature", 11, 1);
@@ -123,6 +188,39 @@ public class FunctionNavigationTest {
         assertEquals("ReadTemperature", byAddress.getAsJsonArray("functions").get(0).getAsJsonObject().get("name").getAsString());
         assertEquals(0, ok(new ListingService(provider).listFunctionsEnhanced(1, 1, PATH, "temperature"))
                 .get("count").getAsInt());
+    }
+
+    @Test public void listingsAndSearchIncludeImportsAcrossPageBoundaries() throws Exception {
+        Program p = load("/Boot", "90c3");
+        var local = function(p, "LocalEntry", 0, 2);
+        int tx = p.startTransaction("Add two external functions");
+        try {
+            var imports = p.getExternalManager();
+            imports.addExtFunction("clock", "ReadTicks", null, SourceType.IMPORTED);
+            imports.addExtFunction("clock", "ResetTicks", null, SourceType.IMPORTED);
+        } finally { p.endTransaction(tx, true); }
+
+        var listing = new ListingService(provider);
+        assertEquals(3, ok(listing.getFunctionCount(PATH)).get("function_count").getAsInt());
+        var first = ok(listing.listFunctionsEnhanced(0, 2, PATH)).getAsJsonArray("functions");
+        var last = ok(listing.listFunctionsEnhanced(2, 2, PATH)).getAsJsonArray("functions");
+        assertEquals(2, first.size());
+        assertEquals(1, last.size());
+        assertEquals(local.getEntryPoint().toString(true), first.get(0).getAsJsonObject().get("address_full").getAsString());
+        var a = first.get(1).getAsJsonObject();
+        var b = last.get(0).getAsJsonObject();
+        assertTrue(a.get("isExternal").getAsBoolean());
+        assertTrue(b.get("isExternal").getAsBoolean());
+        assertNotEquals(a.get("address_full"), b.get("address_full"));
+        assertTrue(a.get("address_full").getAsString().startsWith("EXTERNAL:"));
+        assertEquals(0, ok(listing.listFunctionsEnhanced(3, 2, PATH)).get("count").getAsInt());
+        assertEquals(1, ok(listing.listFunctionsEnhanced(1, 2, PATH, "ticks")).get("count").getAsInt());
+        assertEquals(2, ok(listing.searchFunctionsByName("ticks", 0, 5, PATH)).get("total").getAsInt());
+        assertEquals(3, ok(listing.listFunctions(PATH)).getAsJsonArray("functions").size());
+        var analysis = new AnalysisService(provider, new DirectThreadingStrategy(), functions);
+        var external = ok(analysis.searchFunctionsEnhanced("", null, null, "", null, null,
+                true, false, "address", 0, 10, PATH));
+        assertEquals(2, external.get("total").getAsInt());
     }
 
     @Test public void externalCalleeUsesOnlyMappedFileAndConfirmedExport() throws Exception {

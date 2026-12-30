@@ -1,3 +1,24 @@
+## Headless worker reliability and observability
+
+- Function listings and searches include external functions. Paged listings
+  append imports after memory functions and preserve qualified addresses.
+
+- Reopening the current project preserves its program handles. A locked project
+  is reported explicitly. Address lookup distinguishes unmapped memory and
+  mapped locations without a defined function. Explicit program selectors
+  never fall back to the current program or a substring match.
+- Save-all reports unchanged programs separately. Dirty read-only programs
+  remain unsaved and prevent a successful close. Retrying skips clean programs,
+  including read-only project copies. Detached files still require a destination.
+  Creating or restoring a project checks the previous save and close result.
+  Release the active project before deleting it.
+- Optional OTLP/HTTP exports spans, logs and metrics for native worker calls
+  and shutdown saves. Set OTEL_ENDPOINT to the collector base URL and supply
+  OTEL_BEARER_TOKEN via the deployment secret store if required. The default
+  service name is briareus-ghidra-mcp. Request arguments and program contents
+  are excluded from telemetry. Missing project paths and unopened program
+  handles have distinct warning categories.
+
 ## Native function editor and call navigation
 
 - Single-function `decompile_function` with `structured=true` accepts a unique

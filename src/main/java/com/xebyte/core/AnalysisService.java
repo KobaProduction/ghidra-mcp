@@ -2951,7 +2951,7 @@ public class AnalysisService {
 
                     FunctionManager funcMgr = program.getFunctionManager();
 
-                    for (Function func : funcMgr.getFunctions(true)) {
+                    for (Function func : ListingService.allFunctions(funcMgr)) {
                         // Filter by name pattern
                         if (namePattern != null && !namePattern.isEmpty()) {
                             if (regex) {

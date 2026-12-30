@@ -93,19 +93,21 @@ public class HeadlessProgramProvider implements ProgramProvider {
 
     @Override
     public Program getProgram(String name) {
-        if (name == null || name.trim().isEmpty()) {
-            return getCurrentProgram();
-        }
+        if (name == null || name.isEmpty()) return getCurrentProgram();
+        if (name.isBlank()) return null;
 
-        String searchName = name.trim();
+        String searchName = name;
         if (searchName.startsWith("/")) return exactOpenProgram(searchName);
         List<Program> exact = openPrograms.stream().filter(p -> p.getName().equals(searchName)).toList();
         if (!exact.isEmpty()) return exact.size() == 1 ? exact.get(0) : null;
         exact = openPrograms.stream().filter(p -> p.getName().equalsIgnoreCase(searchName)).toList();
-        if (!exact.isEmpty()) return exact.size() == 1 ? exact.get(0) : null;
-        List<Program> partial = openPrograms.stream().filter(p ->
-                p.getName().toLowerCase(java.util.Locale.ROOT).contains(searchName.toLowerCase(java.util.Locale.ROOT))).toList();
-        return partial.size() == 1 ? partial.get(0) : null;
+        return exact.size() == 1 ? exact.get(0) : null;
+    }
+
+    /** Explicit selectors must never fall back to another program's current handle. */
+    @Override
+    public Program resolveProgram(String name) {
+        return getProgram(name);
     }
 
     /**
@@ -123,10 +125,8 @@ public class HeadlessProgramProvider implements ProgramProvider {
     /**
      * Exact (then case-insensitive) lookup of a loaded program by name.
      *
-     * <p>Unlike {@link #getProgram(String)} this never falls back to fuzzy
-     * substring matching — callers that resolve a precise destination
-     * (overwrite protection, GZF export) must not silently act on a similarly
-     * named program.
+     * <p>Overwrite protection and GZF export require a unique case-insensitive
+     * name or an exact project path.
      *
      * @return the matching open Program, or {@code null} when none matches
      */
@@ -447,6 +447,15 @@ public class HeadlessProgramProvider implements ProgramProvider {
     @Override
     public Program openProgramFromProject(String projectPath) {
         return loadProgramFromProject(projectPath);
+    }
+
+    @Override
+    public Program openProgramFromProjectChecked(String projectPath) throws java.io.FileNotFoundException {
+        ProgramLoadResult result = loadProgramFromProjectDetailed(projectPath);
+        if (!result.success && result.availablePaths != null) {
+            throw new java.io.FileNotFoundException(projectPath);
+        }
+        return result.program;
     }
 
     public Program loadProgramFromProject(String projectPath) {
@@ -910,6 +919,7 @@ public class HeadlessProgramProvider implements ProgramProvider {
      * @return true if project was opened successfully
      */
     public boolean openProject(String projectPath) {
+        lastOpenLocked = false;
         try {
             File projectFile = new File(projectPath);
 
@@ -937,16 +947,11 @@ public class HeadlessProgramProvider implements ProgramProvider {
                 return false;
             }
 
-            // Direct /open_project must not discard the active project's analysis.
-            if (hasProject()) {
-                com.xebyte.core.Response close = saveAndCloseProject();
-                if (!(close instanceof com.xebyte.core.Response.Ok ok)
-                        || !(ok.data() instanceof java.util.Map<?, ?> data)
-                        || !Boolean.TRUE.equals(data.get("success"))) {
-                    Msg.error(this, "Cannot replace active project: " + close.toJson());
-                    return false;
-                }
-            }
+            ProjectLocator locator = new ProjectLocator(projectDir.getAbsolutePath(), projectName);
+            // Replaying open for the current project must preserve selected and dirty programs.
+            if (hasProject() && locator.equals(project.getProjectLocator())) return true;
+
+            if (!releaseForReplacement()) return false;
 
             // Go through the low-level ProjectManager so we can pass
             // resetOwner=true. GhidraProject.openProject(..., restore=true) only
@@ -956,7 +961,6 @@ public class HeadlessProgramProvider implements ProgramProvider {
             // a container running as root and a standalone Ghidra GUI). With
             // resetOwner=true, project.prp is rewritten to the current user on
             // every open.
-            ProjectLocator locator = new ProjectLocator(projectDir.getAbsolutePath(), projectName);
             ProjectManager pm = new HeadlessProjectManager();
             ghidraProject = null;
             project = pm.openProject(locator, /*restoreDefault*/ true, /*resetOwner*/ true);
@@ -968,10 +972,30 @@ public class HeadlessProgramProvider implements ProgramProvider {
                 Msg.error(this, "Failed to open project: " + projectPath);
                 return false;
             }
+        } catch (ghidra.framework.store.LockException busy) {
+            lastOpenLocked = true;
+            Msg.warn(this, "Project locked by another session");
+            return false;
         } catch (Exception e) {
             Msg.error(this, "Error opening project: " + projectPath, e);
             return false;
         }
+    }
+
+    private boolean releaseForReplacement() {
+        if (!hasProject()) return true;
+        com.xebyte.core.Response close = saveAndCloseProject();
+        return close instanceof com.xebyte.core.Response.Ok ok
+                && ok.data() instanceof java.util.Map<?, ?> data
+                && Boolean.TRUE.equals(data.get("success")) && !hasProject();
+    }
+
+    // Opening and reporting its result run on the same serialized worker lane.
+    private boolean lastOpenLocked;
+    String openFailure(String path) {
+        return lastOpenLocked
+            ? "Project is locked by another session. Inspect the owning worker before retrying."
+            : "Failed to open project: " + path;
     }
 
     /** True only when the save operation explicitly confirms that every program was saved. */
@@ -1016,6 +1040,7 @@ public class HeadlessProgramProvider implements ProgramProvider {
                 Msg.info(this, "Closed project");
             } catch (Exception e) {
                 Msg.warn(this, "Error closing project: " + e.getMessage());
+                return;
             }
             ghidraProject = null;
             project = null;
@@ -1026,6 +1051,7 @@ public class HeadlessProgramProvider implements ProgramProvider {
                 Msg.info(this, "Closed project");
             } catch (Exception e) {
                 Msg.warn(this, "Error closing project: " + e.getMessage());
+                return;
             }
             project = null;
         }
@@ -1419,8 +1445,8 @@ public class HeadlessProgramProvider implements ProgramProvider {
             return RestoreResult.failure("destination project already exists: "
                 + locator.toString());
         }
-        if (project != null) {
-            closeProject();
+        if (!releaseForReplacement()) {
+            return RestoreResult.failure("Cannot restore archive while the active project could not be saved and closed");
         }
         try {
             HeadlessArchiveBridge.restore(garFile, locator, monitor);
@@ -1651,9 +1677,7 @@ public class HeadlessProgramProvider implements ProgramProvider {
                     return false;
                 }
             }
-            if (project != null) {
-                closeProject();
-            }
+            if (!releaseForReplacement()) return false;
             ghidraProject = GhidraProject.createProject(parentDir, name, false);
             project = ghidraProject.getProject();
             Msg.info(this, "Created project: " + name + " in " + parentDir);
@@ -1682,12 +1706,9 @@ public class HeadlessProgramProvider implements ProgramProvider {
                 projectDir = projectFile.getParentFile() != null ? projectFile.getParentFile() : projectFile;
                 projectName = projectFile.getName();
             }
-            // Close if this is the currently open project
-            if (project != null && projectName.equals(project.getName())) {
-                closeProject();
-            }
-            ghidra.framework.model.ProjectLocator locator =
-                new ghidra.framework.model.ProjectLocator(projectDir.getAbsolutePath(), projectName);
+            ProjectLocator locator = new ProjectLocator(projectDir.getAbsolutePath(), projectName);
+            // Deletion requires explicit release. Names alone are not unique across directories.
+            if (hasProject() && locator.equals(project.getProjectLocator())) return false;
             // Delete project files (marker file + project directory)
             java.io.File markerFile = locator.getMarkerFile();
             java.io.File projectDirFile = locator.getProjectDir();

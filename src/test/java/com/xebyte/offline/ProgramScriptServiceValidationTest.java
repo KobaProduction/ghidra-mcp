@@ -61,7 +61,95 @@ public class ProgramScriptServiceValidationTest extends TestCase {
         when(program.getName()).thenReturn("fixture.bin");
         when(program.isChanged()).thenReturn(changed);
         when(program.canSave()).thenReturn(canSave);
+        DomainFile file = mock(DomainFile.class);
+        when(file.isInWritableProject()).thenReturn(true);
+        when(program.getDomainFile()).thenReturn(file);
         return provider;
+    }
+
+    public void testBulkSaveOnlyRetriesOutstandingWrites() throws Exception {
+        Program first = mock(Program.class), second = mock(Program.class);
+        ProgramProvider provider = closeFixture(first, true, true);
+        when(provider.getAllOpenPrograms()).thenReturn(new Program[]{first, second, first});
+        DomainFile one = mock(DomainFile.class), two = mock(DomainFile.class);
+        when(first.getDomainFile()).thenReturn(one);
+        when(second.getDomainFile()).thenReturn(two);
+        when(one.isInWritableProject()).thenReturn(true);
+        when(two.isInWritableProject()).thenReturn(true);
+        when(second.getName()).thenReturn("second");
+        when(second.canSave()).thenReturn(true);
+        var dirty = new java.util.concurrent.atomic.AtomicBoolean(true);
+        when(first.isChanged()).thenAnswer(inv -> dirty.get());
+        when(second.isChanged()).thenReturn(true, true, true, true, false);
+        org.mockito.Mockito.doAnswer(inv -> { dirty.set(false); return null; }).when(one).save(any());
+        doThrow(new IOException("disk full")).doNothing().when(two).save(any());
+        var service = new ProgramScriptService(provider, new NoopThreadingStrategy());
+        javax.swing.SwingUtilities.invokeAndWait(() -> {
+            try (var managers = mockStatic(AutoAnalysisManager.class)) {
+                var manager = mock(AutoAnalysisManager.class);
+                managers.when(() -> AutoAnalysisManager.getAnalysisManager(any())).thenReturn(manager);
+                var failure = (Map<?, ?>)((Response.Ok) service.saveAllOpenPrograms()).data();
+                assertEquals(false, failure.get("success"));
+                assertEquals(1, failure.get("saved_count"));
+                var retry = (Map<?, ?>)((Response.Ok) service.saveAllOpenPrograms()).data();
+                assertEquals(true, retry.get("success"));
+                assertEquals(1, retry.get("saved_count"));
+                assertEquals(1, retry.get("unchanged_count"));
+            }
+        });
+        verify(one).save(any());
+        verify(two, times(2)).save(any());
+    }
+
+    public void testCleanProtectedFileIsSkippedButDirtyFileBlocksClose() throws Exception {
+        var program = mock(Program.class);
+        var provider = closeFixture(program, false, false);
+        var file = mock(DomainFile.class);
+        when(program.getDomainFile()).thenReturn(file);
+        when(file.isInWritableProject()).thenReturn(true);
+        when(file.isReadOnly()).thenReturn(true);
+        var service = new ProgramScriptService(provider, new NoopThreadingStrategy());
+        when(provider.getCurrentProgram()).thenReturn(program);
+        var single = (Map<?, ?>)((Response.Ok) service.saveCurrentProgram()).data();
+        assertEquals(true, single.get("unchanged"));
+        var clean = (Map<?, ?>)((Response.Ok) service.saveAllOpenPrograms()).data();
+        assertEquals(true, clean.get("success"));
+        assertEquals(1, clean.get("unchanged_count"));
+        when(program.isChanged()).thenReturn(true);
+        assertTrue(service.saveCurrentProgram() instanceof Response.Err);
+        var failure = service.saveAllOpenPrograms();
+        assertEquals(false, ((Map<?, ?>)((Response.Ok) failure).data()).get("success"));
+        assertTrue(failure.toJson().contains("dirty_read_only"));
+        verify(file, never()).save(any());
+    }
+
+    public void testDetachedFileCannotBeReportedAsSaved() throws Exception {
+        var program = mock(Program.class);
+        var provider = closeFixture(program, false, true);
+        when(provider.getCurrentProgram()).thenReturn(program);
+        var file = program.getDomainFile();
+        when(file.isInWritableProject()).thenReturn(false);
+        var service = new ProgramScriptService(provider, new NoopThreadingStrategy());
+        assertTrue(service.saveCurrentProgram() instanceof Response.Err);
+        assertTrue(service.saveAllOpenPrograms().toJson().contains("transient DomainFileProxy"));
+        assertTrue(service.closeProgram("fixture.bin", true) instanceof Response.Err);
+        verify(file, never()).save(any());
+        verify(provider, never()).closeProgram(program);
+    }
+
+    public void testHeadlessCloseRejectsUnconfirmedSave() throws Exception {
+        Program program = mock(Program.class);
+        ProgramProvider provider = closeFixture(program, true, true);
+        var service = new ProgramScriptService(provider, new NoopThreadingStrategy());
+        try (MockedStatic<AutoAnalysisManager> managers = mockStatic(AutoAnalysisManager.class)) {
+            managers.when(() -> AutoAnalysisManager.getAnalysisManager(program))
+                .thenReturn(mock(AutoAnalysisManager.class));
+            var result = service.closeProgram("fixture.bin", true);
+            assertTrue(result instanceof Response.Err);
+            assertTrue(((Response.Err) result).message().contains("still modified"));
+            verify(program.getDomainFile()).save(any());
+            verify(provider, never()).closeProgram(program);
+        }
     }
 
     public void testHeadlessCloseSavesBeforeRelease() throws Exception {
@@ -71,9 +159,35 @@ public class ProgramScriptServiceValidationTest extends TestCase {
         try (MockedStatic<AutoAnalysisManager> managers = mockStatic(AutoAnalysisManager.class)) {
             managers.when(() -> AutoAnalysisManager.getAnalysisManager(program))
                 .thenReturn(mock(AutoAnalysisManager.class));
+            var file = program.getDomainFile();
+            var dirty = new java.util.concurrent.atomic.AtomicBoolean(true);
+            when(program.isChanged()).thenAnswer(inv -> dirty.get());
+            org.mockito.Mockito.doAnswer(inv -> { dirty.set(false); return null; }).when(file).save(any());
             assertTrue(svc.closeProgram("fixture.bin", true) instanceof Response.Ok);
-            var order = inOrder(program, provider);
-            order.verify(program).save(any(String.class), any(TaskMonitor.class));
+            var order = inOrder(file, provider);
+            order.verify(file).save(any());
+            order.verify(provider).closeProgram(program);
+        }
+    }
+
+    public void testHeadlessCloseSavesEditsProducedByPendingAnalysis() throws Exception {
+        var program = mock(Program.class);
+        var provider = closeFixture(program, false, true);
+        var file = program.getDomainFile();
+        var dirty = new java.util.concurrent.atomic.AtomicBoolean();
+        when(program.isChanged()).thenAnswer(inv -> dirty.get());
+        var service = new ProgramScriptService(provider, new NoopThreadingStrategy());
+        try (MockedStatic<AutoAnalysisManager> managers = mockStatic(AutoAnalysisManager.class)) {
+            var manager = mock(AutoAnalysisManager.class);
+            managers.when(() -> AutoAnalysisManager.hasAutoAnalysisManager(program)).thenReturn(true);
+            managers.when(() -> AutoAnalysisManager.getAnalysisManager(program)).thenReturn(manager);
+            org.mockito.Mockito.doAnswer(inv -> { dirty.set(true); return null; })
+                .when(manager).waitForAnalysis(null, TaskMonitor.DUMMY);
+            org.mockito.Mockito.doAnswer(inv -> { dirty.set(false); return null; }).when(file).save(any());
+            assertTrue(service.closeProgram("fixture.bin", true) instanceof Response.Ok);
+            var order = inOrder(manager, file, provider);
+            order.verify(manager).waitForAnalysis(null, TaskMonitor.DUMMY);
+            order.verify(file).save(any());
             order.verify(provider).closeProgram(program);
         }
     }
@@ -81,8 +195,8 @@ public class ProgramScriptServiceValidationTest extends TestCase {
     public void testHeadlessCloseSaveFailureKeepsProgramOpen() throws Exception {
         Program program = mock(Program.class);
         ProgramProvider provider = closeFixture(program, true, true);
-        doThrow(new IOException("fixture save failure")).when(program)
-            .save(any(String.class), any(TaskMonitor.class));
+        var file = program.getDomainFile();
+        doThrow(new IOException("fixture save failure")).when(file).save(any());
         ProgramScriptService svc = new ProgramScriptService(provider, new NoopThreadingStrategy());
         try (MockedStatic<AutoAnalysisManager> managers = mockStatic(AutoAnalysisManager.class)) {
             managers.when(() -> AutoAnalysisManager.getAnalysisManager(program))
@@ -107,6 +221,7 @@ public class ProgramScriptServiceValidationTest extends TestCase {
         ProgramProvider provider = closeFixture(program, true, true);
         ProgramScriptService svc = new ProgramScriptService(provider, new NoopThreadingStrategy());
         assertTrue(svc.closeProgram("fixture.bin", false) instanceof Response.Ok);
+        verify(program.getDomainFile(), never()).save(any());
         verify(program, never()).save(any(String.class), any(TaskMonitor.class));
         verify(provider).closeProgram(program);
     }
@@ -116,6 +231,7 @@ public class ProgramScriptServiceValidationTest extends TestCase {
         ProgramProvider provider = closeFixture(program, false, false);
         ProgramScriptService svc = new ProgramScriptService(provider, new NoopThreadingStrategy());
         assertTrue(svc.closeProgram("fixture.bin", true) instanceof Response.Ok);
+        verify(program.getDomainFile(), never()).save(any());
         verify(program, never()).save(any(String.class), any(TaskMonitor.class));
         verify(provider).closeProgram(program);
     }
@@ -162,14 +278,26 @@ public class ProgramScriptServiceValidationTest extends TestCase {
         assertTrue(((Response.Err) r).message().contains("No project is currently open"));
     }
 
-    public void testHeadlessOpenProgramDelegatesToProvider() {
+    public void testMissingProgramAndNativeOpenFailureRemainDistinct() throws Exception {
+        ProgramProvider provider = mock(ProgramProvider.class);
+        when(provider.getProject()).thenReturn(mock(Project.class));
+        when(provider.openProgramFromProjectChecked("/missing")).thenThrow(new java.io.FileNotFoundException());
+        ProgramScriptService svc = new ProgramScriptService(provider, new NoopThreadingStrategy());
+        assertEquals("Program not found in project: /missing",
+                ((Response.Err) svc.openProgramFromProject("/missing", false)).message());
+        assertTrue(((Response.Err) svc.openProgramFromProject("/blocked", false))
+                .message().startsWith("Failed to open program"));
+        verify(provider, never()).setCurrentProgram(any(Program.class));
+    }
+
+    public void testHeadlessOpenProgramDelegatesToProvider() throws Exception {
         ProgramProvider provider = mock(ProgramProvider.class);
         Project project = mock(Project.class);
         Program program = mock(Program.class);
         FunctionManager functions = mock(FunctionManager.class);
 
         when(provider.getProject()).thenReturn(project);
-        when(provider.openProgramFromProject("/ap1.bin")).thenReturn(program);
+        when(provider.openProgramFromProjectChecked("/ap1.bin")).thenReturn(program);
         when(program.getName()).thenReturn("ap1.bin");
         when(program.getFunctionManager()).thenReturn(functions);
         when(functions.getFunctionCount()).thenReturn(123);
@@ -184,7 +312,7 @@ public class ProgramScriptServiceValidationTest extends TestCase {
         assertEquals("ap1.bin", data.get("name"));
         assertEquals("/ap1.bin", data.get("path"));
         assertEquals(123, data.get("function_count"));
-        verify(provider).openProgramFromProject("/ap1.bin");
+        verify(provider).openProgramFromProjectChecked("/ap1.bin");
         verify(provider).setCurrentProgram(program);
     }
 
@@ -194,7 +322,7 @@ public class ProgramScriptServiceValidationTest extends TestCase {
         Program program = mock(Program.class);
         FunctionManager functions = mock(FunctionManager.class);
         when(provider.getProject()).thenReturn(project);
-        when(provider.openProgramFromProject("/pcm-profile.bin")).thenReturn(program);
+        when(provider.openProgramFromProjectChecked("/pcm-profile.bin")).thenReturn(program);
         when(program.getName()).thenReturn("pcm-profile.bin");
         when(program.getFunctionManager()).thenReturn(functions);
         when(program.canSave()).thenReturn(true);
@@ -214,7 +342,7 @@ public class ProgramScriptServiceValidationTest extends TestCase {
         Program program = mock(Program.class);
         FunctionManager functions = mock(FunctionManager.class);
         when(provider.getProject()).thenReturn(project);
-        when(provider.openProgramFromProject("/fresh.bin")).thenReturn(program);
+        when(provider.openProgramFromProjectChecked("/fresh.bin")).thenReturn(program);
         when(program.getName()).thenReturn("fresh.bin");
         when(program.getFunctionManager()).thenReturn(functions);
         // Offline test classpath omits some Ghidra save dependencies.
