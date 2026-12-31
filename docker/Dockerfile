@@ -98,6 +98,15 @@ RUN set -eux; \
     mv /tmp/Base-compact-pe.jar /opt/ghidra/Ghidra/Features/Base/lib/Base.jar; \
     rm /tmp/patch-compact-pe.sh
 
+# Fix unsigned DEX method_id_item.class_idx in the pinned Ghidra release.
+# Compile the one-method patch from bundled sources, preserving the binary layout.
+COPY docker/patch-dex-method-class.sh /tmp/patch-dex-method-class.sh
+RUN set -eux; \
+    /bin/sh /tmp/patch-dex-method-class.sh /opt/ghidra \
+      /tmp/ghidra-native-patches/java-dex-method-class-unsigned.patch /tmp/FileFormats-dex.jar; \
+    mv /tmp/FileFormats-dex.jar /opt/ghidra/Ghidra/Features/FileFormats/lib/FileFormats.jar; \
+    rm /tmp/patch-dex-method-class.sh
+
 # Set Ghidra environment
 ENV GHIDRA_HOME=/opt/ghidra
 ENV PATH="${GHIDRA_HOME}:${PATH}"
