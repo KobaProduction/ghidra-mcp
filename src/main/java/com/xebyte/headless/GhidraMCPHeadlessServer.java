@@ -425,6 +425,7 @@ public class GhidraMCPHeadlessServer implements GhidraLaunchable {
         // INFRASTRUCTURE ENDPOINTS (not in service layer)
         // ==========================================================================
 
+        safeContext(ClosedStatistics.PATH, new ClosedStatistics(programProvider));
         safeContext(WorkerOperations.PATH, exchange ->
             operations.control(exchange, parseQueryParams(exchange)));
         safeContext("/check_connection", exchange -> {
@@ -796,7 +797,7 @@ public class GhidraMCPHeadlessServer implements GhidraLaunchable {
                 return;
             }
             switch (path) {
-                case WorkerOperations.PATH, "/health", "/check_connection", "/mcp/schema", "/get_version" ->
+                case WorkerOperations.PATH, ClosedStatistics.PATH, "/health", "/check_connection", "/mcp/schema", "/get_version" ->
                     handler.handle(exchange);
                 default -> {
                     if (telemetry == null) operations.handle(exchange, handler);

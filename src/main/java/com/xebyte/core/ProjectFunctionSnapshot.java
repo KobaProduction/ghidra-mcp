@@ -10,7 +10,7 @@ import java.lang.ref.WeakReference;
 import java.util.*;
 
 /** A bounded, disposable projection. Never retain a DomainObject or register a program. */
-final class ProjectFunctionSnapshot {
+public final class ProjectFunctionSnapshot {
     private static final String MARKER = "BRIAREUS_EVIDENCE_V1:";
     record Stamp(String id, long modified, int version, long length) {}
     private SnapshotPageCache cache;
@@ -117,6 +117,57 @@ final class ProjectFunctionSnapshot {
         }
     }
 
+    // Only the authenticated headless transport owns this instance. One enumeration
+    // pins membership for both readers. No cursor retains a native handle.
+    public Response closed(Project project, JsonObject request) {
+        final String selector = "closed-v1";
+        if (!SecurityConfig.getInstance().isPathInProjectScope("/"))
+            return Response.err("Project folder outside configured scope");
+        SnapshotPageCache selected = select(project);
+        String after = request.get("after").getAsString();
+        if (after.isEmpty()) {
+            JsonArray paths = request.getAsJsonArray("paths");
+            if (paths.size() > 4096) return Response.err("Too many paths");
+            for (var item : paths) {
+                String path = item.getAsString();
+                if (!path.startsWith("/") || path.length() > 512 || path.contains("\\")
+                        || Arrays.stream(path.substring(1).split("/", -1))
+                            .anyMatch(s -> s.isBlank() || s.equals(".") || s.equals(".."))
+                        || !SecurityConfig.getInstance().isPathInProjectScope(path))
+                    return Response.err("Invalid path");
+            }
+            return partition(project, plan(project, "/", request, selector, selected));
+        }
+        Plan scan = resume(project, after, selector);
+        try {
+            // No active handle is supplied. Open programs are reported as busy and
+            // inspected later under their normal session lease by the Hand.
+            return rows(project, scan, Map.of(), List.of(), true);
+        } finally {
+            synchronized (this) {
+                if (owner.get() == project) resuming--;
+            }
+        }
+    }
+
+    private synchronized Response partition(Project project, Plan scan) {
+        expireIdle();
+        int lanes = Math.min(2, Math.max(1, scan.members.size()));
+        if (pages.size() + resuming + lanes > 16)
+            return Response.err("Too many active snapshots");
+        var parts = List.of(new TreeMap<String,String>(), new TreeMap<String,String>());
+        int i = 0;
+        for (var item : scan.members.entrySet())
+            parts.get(i++ % lanes).put(item.getKey(), item.getValue());
+        List<String> tokens = new ArrayList<>();
+        for (int lane = 0; lane < lanes; lane++) {
+            var part = new Plan(scan.started, scan.selector, parts.get(lane), null, scan.cache, scan.scan);
+            tokens.add(continuation(project, part, false));
+        }
+        return Response.ok(Map.of("cursors", tokens, "total", scan.members.size(),
+                "started_ms", scan.started));
+    }
+
     private Plan plan(Project project, String tree, JsonObject request, String selector, SnapshotPageCache selected) {
             ProjectData data = project.getProjectData();
             TreeMap<String,DomainFile> files = new TreeMap<>();
@@ -170,7 +221,8 @@ final class ProjectFunctionSnapshot {
                 row.put("part", part);
                 row.put("final", true);
                 row.put("unavailable", failure instanceof ConcurrentModificationException
-                        ? "changed_during_scan" : failure.getClass().getSimpleName());
+                        ? (plan.selector.equals("closed-v1") ? "busy" : "changed_during_scan")
+                        : failure.getClass().getSimpleName());
                 next = null;
             }
             if (next != null) {
@@ -224,7 +276,7 @@ final class ProjectFunctionSnapshot {
         try {
             Map<String,Object> value = new LinkedHashMap<>();
             Partial next = scan(project, (Program)obj, before, prior, value, 0);
-            if (!before.equals(stamp(file))) throw new ConcurrentModificationException();
+            if (file.isOpen() || !before.equals(stamp(file))) throw new ConcurrentModificationException();
             row.put("source", "read_only");
             row.putAll(value);
             plan.cache.put(plan.scan, path, before, prior, next, value);

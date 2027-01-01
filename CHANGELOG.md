@@ -1,5 +1,8 @@
 ## Headless worker reliability and observability
 
+- Private read-only statistics cursors share a single project inventory and run
+  concurrently without joining the command queue or opening editable programs.
+
 - Function listings and searches include external functions. Paged listings
   append imports after memory functions and preserve qualified addresses.
 

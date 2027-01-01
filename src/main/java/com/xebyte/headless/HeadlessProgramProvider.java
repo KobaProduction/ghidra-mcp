@@ -66,7 +66,19 @@ public class HeadlessProgramProvider implements ProgramProvider {
     private final Set<Program> openPrograms = ConcurrentHashMap.newKeySet();
     private volatile Program currentProgram;
     private final TaskMonitor monitor;
-    private Project project;
+    private volatile Project project;
+    private final java.util.concurrent.locks.ReentrantReadWriteLock snapshotLifetime =
+            new java.util.concurrent.locks.ReentrantReadWriteLock(true);
+
+    <T> T duringSnapshot(java.util.function.Function<Project, T> inspect) {
+        var lock = snapshotLifetime.readLock();
+        lock.lock();
+        try {
+            return inspect.apply(project);
+        } finally {
+            lock.unlock();
+        }
+    }
     private GhidraProject ghidraProject;  // For headless project management
 
     /**
@@ -1032,6 +1044,16 @@ public class HeadlessProgramProvider implements ProgramProvider {
      * Close the current project.
      */
     public void closeProject() {
+        var lock = snapshotLifetime.writeLock();
+        lock.lock();
+        try {
+            closeAfterReaders();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private void closeAfterReaders() {
         if (ghidraProject != null) {
             try {
                 // Close all programs from this project first
